@@ -140,6 +140,8 @@ found:
     p->context.ra = (uint64) forkret;
     p->context.sp = p->kstack + PGSIZE;
 
+    p->nice = 20;
+
     return p;
 }
 
@@ -277,6 +279,8 @@ kfork(void) {
     np->cwd = idup(p->cwd);
 
     safestrcpy(np->name, p->name, sizeof(p->name));
+
+    np->nice = p->nice; // 이것도 context 아님??
 
     pid = np->pid;
 
@@ -630,6 +634,109 @@ either_copyin(void *dst, int user_src, uint64 src, uint64 len) {
     } else {
         memmove(dst, (char *) src, len);
         return 0;
+    }
+}
+
+int
+getnice(int pid) {
+    struct proc *p;
+
+    for (p = proc; p < &proc[NPROC]; p++) {
+        acquire(&p->lock);
+        if (p->state != UNUSED && p->pid == pid) {
+            int nice = p->nice;
+            release(&p->lock);
+            return nice;
+        }
+        release(&p->lock);
+    }
+    return -1;
+}
+
+int
+setnice(int pid, int value) {
+    struct proc *p;
+
+    if (value < 0 || value > 39)
+        return -1;
+
+    for (p = proc; p < &proc[NPROC]; p++) {
+        acquire(&p->lock);
+        if (p->state != UNUSED && p->pid == pid) {
+            p->nice = value;
+            release(&p->lock);
+            return 0;
+        }
+        release(&p->lock);
+    }
+    return -1;
+}
+
+void
+ps_print(int pid) {
+    static char *states[] = {
+        [UNUSED]"UNUSED",
+        [USED]"USED",
+        [SLEEPING]"SLEEPING",
+        [RUNNABLE]"RUNNABLE",
+        [RUNNING]"RUNNING",
+        [ZOMBIE]"ZOMBIE"
+    };
+    struct proc *p;
+
+    printf("name\tpid\tstate\t\tpriority\n");
+    for (p = proc; p < &proc[NPROC]; p++) {
+        acquire(&p->lock);
+        if (p->state == UNUSED) {
+            release(&p->lock);
+            continue;
+        }
+        if (pid != 0 && p->pid != pid) {
+            release(&p->lock);
+            continue;
+        }
+
+        int p_pid = p->pid;
+        int p_nice = p->nice;
+        char p_name[16];
+        char *state_str = states[p->state];
+        safestrcpy(p_name, p->name, sizeof(p->name));
+        release(&p->lock);
+
+        printf("%s\t%d\t%s\t\t%d\n", p_name, p_pid, state_str, p_nice);
+    }
+}
+
+int
+kwaitpid(int pid) {
+    struct proc *pp;
+    struct proc *p = myproc();
+
+    acquire(&wait_lock);
+
+    for (;;) {
+        int found = 0;
+        for (pp = proc; pp < &proc[NPROC]; pp++) {
+            if (pp->parent == p && pp->pid == pid) {
+                acquire(&pp->lock);
+                found = 1;
+                if (pp->state == ZOMBIE) {
+                    freeproc(pp);
+                    release(&pp->lock);
+                    release(&wait_lock);
+                    return 0;
+                }
+                release(&pp->lock);
+                break;
+            }
+        }
+
+        if (!found || killed(p)) {
+            release(&wait_lock);
+            return -1;
+        }
+
+        sleep(p, &wait_lock);
     }
 }
 
