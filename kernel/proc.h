@@ -141,4 +141,9 @@ struct proc {
     struct inode *cwd; // Current directory
     char name[16]; // Process name (debugging)
     int nice; // Nice value (0-39, default 20)
+    int weight;
+    uint64 runtime;
+    uint64 vruntime;
+    uint64 vdeadline;
+    int time_slice;
 };
