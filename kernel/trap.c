@@ -77,9 +77,16 @@ usertrap(void) {
     if (killed(p))
         kexit(-1);
 
-    // give up the CPU if this is a timer interrupt.
-    if (which_dev == 2)
-        yield();
+    if (which_dev == 2) {
+        p->runtime += 1000;
+        p->vruntime += (uint64) 1024 * 1000 / p->weight;
+        p->time_slice--;
+        if (p->time_slice <= 0) {
+            p->vdeadline = p->vruntime + (uint64) 5000 * 1024 / p->weight;
+            p->time_slice = 5;
+            yield();
+        }
+    }
 
     prepare_return();
 
@@ -146,9 +153,17 @@ kerneltrap() {
         panic("kerneltrap");
     }
 
-    // give up the CPU if this is a timer interrupt.
-    if (which_dev == 2 && myproc() != 0)
-        yield();
+    if (which_dev == 2 && myproc() != 0) {
+        struct proc *p = myproc();
+        p->runtime += 1000;
+        p->vruntime += (uint64) 1024 * 1000 / p->weight;
+        p->time_slice--;
+        if (p->time_slice <= 0) {
+            p->vdeadline = p->vruntime + (uint64) 5000 * 1024 / p->weight;
+            p->time_slice = 5;
+            yield();
+        }
+    }
 
     // the yield() may have caused some traps to occur,
     // so restore trap registers for use by kernelvec.S's sepc instruction.
@@ -166,9 +181,9 @@ clockintr() {
     }
 
     // ask for the next timer interrupt. this also clears
-    // the interrupt request. 1000000 is about a tenth
+    // the interrupt request. 100000 is about a hundredth
     // of a second.
-    w_stimecmp(r_time() + 1000000);
+    w_stimecmp(r_time() + 100000);
 }
 
 // check if it's an external interrupt or software interrupt,

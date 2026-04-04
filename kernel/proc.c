@@ -19,6 +19,17 @@ extern void forkret(void);
 
 static void freeproc(struct proc *p);
 
+static const int nice_to_weight[40] = {
+    /* nice  0 */ 88761, 71755, 56483, 46273, 36291,
+    /* nice  5 */ 29154, 23254, 18705, 14949, 11916,
+    /* nice 10 */ 9548, 7620, 6100, 4904, 3906,
+    /* nice 15 */ 3121, 2501, 1991, 1586, 1277,
+    /* nice 20 */ 1024, 820, 655, 526, 423,
+    /* nice 25 */ 335, 272, 215, 172, 137,
+    /* nice 30 */ 110, 87, 70, 56, 45,
+    /* nice 35 */ 36, 29, 23, 18, 15,
+};
+
 extern char trampoline[]; // trampoline.S
 
 // helps ensure that wakeups of wait()ing
@@ -141,6 +152,11 @@ found:
     p->context.sp = p->kstack + PGSIZE;
 
     p->nice = 20;
+    p->weight = nice_to_weight[20];
+    p->runtime = 0;
+    p->vruntime = 0;
+    p->vdeadline = p->vruntime + 5000 * 1024 / nice_to_weight[20];
+    p->time_slice = 5;
 
     return p;
 }
@@ -163,6 +179,12 @@ freeproc(struct proc *p) {
     p->chan = 0;
     p->killed = 0;
     p->xstate = 0;
+    p->nice = 0;
+    p->weight = 0;
+    p->runtime = 0;
+    p->vruntime = 0;
+    p->vdeadline = 0;
+    p->time_slice = 0;
     p->state = UNUSED;
 }
 
@@ -280,7 +302,12 @@ kfork(void) {
 
     safestrcpy(np->name, p->name, sizeof(p->name));
 
-    np->nice = p->nice; // 이것도 context 아님??
+    np->nice = p->nice;
+    np->weight = nice_to_weight[p->nice];
+    np->vruntime = p->vruntime;
+    np->runtime = 0;
+    np->time_slice = 5;
+    np->vdeadline = np->vruntime + (uint64) 5000 * 1024 / np->weight;
 
     pid = np->pid;
 
@@ -403,13 +430,6 @@ kwait(uint64 addr) {
     }
 }
 
-// Per-CPU process scheduler.
-// Each CPU calls scheduler() after setting itself up.
-// Scheduler never returns.  It loops, doing:
-//  - choose a process to run.
-//  - swtch to start running that process.
-//  - eventually that process transfers control
-//    via swtch back to the scheduler.
 void
 scheduler(void) {
     struct proc *p;
@@ -417,35 +437,64 @@ scheduler(void) {
 
     c->proc = 0;
     for (;;) {
-        // The most recent process to run may have had interrupts
-        // turned off; enable them to avoid a deadlock if all
-        // processes are waiting. Then turn them back off
-        // to avoid a possible race between an interrupt
-        // and wfi.
         intr_on();
         intr_off();
 
-        int found = 0;
+        uint64 min_vruntime = (uint64) -1;
+        int total_weight = 0;
+        int nrunnable = 0;
         for (p = proc; p < &proc[NPROC]; p++) {
-            acquire(&p->lock);
             if (p->state == RUNNABLE) {
-                // Switch to chosen process.  It is the process's job
-                // to release its lock and then reacquire it
-                // before jumping back to us.
-                p->state = RUNNING;
-                c->proc = p;
-                swtch(&c->context, &p->context);
-
-                // Process is done running for now.
-                // It should have changed its p->state before coming back.
-                c->proc = 0;
-                found = 1;
+                if (p->vruntime < min_vruntime)
+                    min_vruntime = p->vruntime;
+                total_weight += p->weight;
+                nrunnable++;
             }
-            release(&p->lock);
         }
-        if (found == 0) {
-            // nothing to run; stop running on this core until an interrupt.
+
+        if (nrunnable == 0) {
             asm volatile("wfi");
+            continue;
+        }
+
+        uint64 lag_sum = 0;
+        for (p = proc; p < &proc[NPROC]; p++) {
+            if (p->state == RUNNABLE) {
+                lag_sum += (p->vruntime - min_vruntime) * (uint64) p->weight;
+            }
+        }
+
+        struct proc *pick = 0;
+        uint64 pick_deadline = (uint64) -1;
+        struct proc *fallback = 0;
+        uint64 fallback_deadline = (uint64) -1;
+
+        for (p = proc; p < &proc[NPROC]; p++) {
+            if (p->state == RUNNABLE) {
+                uint64 threshold = (p->vruntime - min_vruntime) * (uint64) total_weight;
+                if (lag_sum >= threshold) {
+                    if (p->vdeadline < pick_deadline) {
+                        pick = p;
+                        pick_deadline = p->vdeadline;
+                    }
+                }
+                if (p->vdeadline < fallback_deadline) {
+                    fallback = p;
+                    fallback_deadline = p->vdeadline;
+                }
+            }
+        }
+
+        struct proc *chosen = pick ? pick : fallback;
+        if (chosen) {
+            acquire(&chosen->lock);
+            if (chosen->state == RUNNABLE) {
+                chosen->state = RUNNING;
+                c->proc = chosen;
+                swtch(&c->context, &chosen->context);
+                c->proc = 0;
+            }
+            release(&chosen->lock);
         }
     }
 }
@@ -563,6 +612,8 @@ wakeup(void *chan) {
             acquire(&p->lock);
             if (p->state == SLEEPING && p->chan == chan) {
                 p->state = RUNNABLE;
+                p->time_slice = 5;
+                p->vdeadline = p->vruntime + (uint64) 5000 * 1024 / p->weight;
             }
             release(&p->lock);
         }
@@ -583,6 +634,8 @@ kkill(int pid) {
             if (p->state == SLEEPING) {
                 // Wake process from sleep().
                 p->state = RUNNABLE;
+                p->time_slice = 5;
+                p->vdeadline = p->vruntime + (uint64) 5000 * 1024 / p->weight;
             }
             release(&p->lock);
             return 0;
@@ -664,6 +717,8 @@ setnice(int pid, int value) {
         acquire(&p->lock);
         if (p->state != UNUSED && p->pid == pid) {
             p->nice = value;
+            p->weight = nice_to_weight[value];
+            p->vdeadline = p->vruntime + (uint64) 5000 * 1024 / p->weight;
             release(&p->lock);
             return 0;
         }
@@ -684,7 +739,36 @@ ps_print(int pid) {
     };
     struct proc *p;
 
-    printf("name\tpid\tstate\t\tpriority\n");
+    uint64 min_vruntime = (uint64) -1;
+    int total_weight = 0;
+    for (p = proc; p < &proc[NPROC]; p++) {
+        acquire(&p->lock);
+        if (p->state == RUNNABLE || p->state == RUNNING) {
+            if (p->vruntime < min_vruntime)
+                min_vruntime = p->vruntime;
+            total_weight += p->weight;
+        }
+        release(&p->lock);
+    }
+
+    uint64 lag_sum = 0;
+    if (total_weight > 0) {
+        for (p = proc; p < &proc[NPROC]; p++) {
+            acquire(&p->lock);
+            if (p->state == RUNNABLE || p->state == RUNNING) {
+                lag_sum += (p->vruntime - min_vruntime) * (uint64) p->weight;
+            }
+            release(&p->lock);
+        }
+    }
+
+    acquire(&tickslock);
+    uint now = ticks;
+    release(&tickslock);
+
+    printf("name\tpid\tstate\tpriority\truntime/weight\truntime\tvruntime\tvdeadline\tis_eligible\ttick %ld\n",
+           (uint64) now * 1000);
+
     for (p = proc; p < &proc[NPROC]; p++) {
         acquire(&p->lock);
         if (p->state == UNUSED) {
@@ -696,14 +780,35 @@ ps_print(int pid) {
             continue;
         }
 
-        int p_pid = p->pid;
-        int p_nice = p->nice;
-        char p_name[16];
-        char *state_str = states[p->state];
-        safestrcpy(p_name, p->name, sizeof(p->name));
+        int id = p->pid;
+        int nice = p->nice;
+        int weight = p->weight;
+        uint64 runtime = p->runtime;
+        uint64 vruntime = p->vruntime;
+        uint64 vdeadline = p->vdeadline;
+        enum procstate state = p->state;
+        char name[16];
+        safestrcpy(name, p->name, sizeof(p->name));
         release(&p->lock);
 
-        printf("%s\t%d\t%s\t\t%d\n", p_name, p_pid, state_str, p_nice);
+        uint64 runtime_per_weight = 0;
+        if (weight > 0)
+            runtime_per_weight = runtime / (uint64) weight;
+
+        int eligible = 0;
+        if (total_weight == 0) {
+            eligible = 1;
+        } else if (vruntime <= min_vruntime) {
+            eligible = 1;
+        } else {
+            uint64 threshold = (vruntime - min_vruntime) * (uint64) total_weight;
+            eligible = (lag_sum >= threshold) ? 1 : 0;
+        }
+
+        printf("%s\t%d\t%s\t%d\t\t%ld\t\t%ld\t\t%ld\t\t%ld\t\t%s\n",
+               name, id, states[state], nice,
+               runtime_per_weight, runtime, vruntime, vdeadline,
+               eligible ? "true" : "false");
     }
 }
 
