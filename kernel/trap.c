@@ -181,7 +181,7 @@ clockintr() {
     }
 
     // ask for the next timer interrupt. this also clears
-    // the interrupt request. 100000 is about a thousandth
+    // the interrupt request. 100000 is about a hundredth
     // of a second.
     w_stimecmp(r_time() + 100000);
 }
