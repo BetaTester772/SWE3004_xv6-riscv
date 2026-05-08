@@ -301,6 +301,14 @@ int ismapped(pagetable_t, uint64);
 
 uint64 vmfault(pagetable_t, uint64, int);
 
+int mmap_fault(struct proc *, uint64, int);
+
+int kmunmap(struct proc *, uint64);
+
+void exit_mmap(struct proc *);
+
+int dup_mmap(struct proc *, struct proc *);
+
 // plic.c
 void plicinit(void);
 

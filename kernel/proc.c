@@ -158,6 +158,8 @@ found:
     p->vdeadline = p->vruntime + 5000 * 1024 / nice_to_weight[20];
     p->time_slice = 5;
 
+    memset(p->mmap_areas, 0, sizeof(p->mmap_areas));
+
     return p;
 }
 
@@ -185,6 +187,7 @@ freeproc(struct proc *p) {
     p->vruntime = 0;
     p->vdeadline = 0;
     p->time_slice = 0;
+    memset(p->mmap_areas, 0, sizeof(p->mmap_areas));
     p->state = UNUSED;
 }
 
@@ -309,6 +312,13 @@ kfork(void) {
     np->time_slice = 5;
     np->vdeadline = np->vruntime + (uint64) 5000 * 1024 / np->weight;
 
+    if (dup_mmap(p, np) < 0) {
+        exit_mmap(np);
+        freeproc(np);
+        release(&np->lock);
+        return -1;
+    }
+
     pid = np->pid;
 
     release(&np->lock);
@@ -347,6 +357,8 @@ kexit(int status) {
 
     if (p == initproc)
         panic("init exiting");
+
+    exit_mmap(p);
 
     // Close all open files.
     for (int fd = 0; fd < NOFILE; fd++) {
