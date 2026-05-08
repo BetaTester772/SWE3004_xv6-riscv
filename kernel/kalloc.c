@@ -71,7 +71,7 @@ freemem(void) {
         r = r->next;
     }
     release(&kmem.lock);
-    return count * PGSIZE;
+    return count;
 }
 
 // Allocate one 4096-byte page of physical memory.

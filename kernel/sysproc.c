@@ -6,6 +6,9 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "vm.h"
+#include "fs.h"
+#include "sleeplock.h"
+#include "file.h"
 
 uint64
 sys_exit(void) {
@@ -125,7 +128,99 @@ sys_ps(void) {
 
 uint64
 sys_meminfo(void) {
+    return freemem() * PGSIZE;
+}
+
+uint64
+sys_freemem(void) {
     return freemem();
+}
+
+uint64
+sys_mmap(void) {
+    uint64 addr;
+    int length, prot, flags, fd, offset;
+
+    argaddr(0, &addr);
+    argint(1, &length);
+    argint(2, &prot);
+    argint(3, &flags);
+    argint(4, &fd);
+    argint(5, &offset);
+
+    if (length <= 0 || (length % PGSIZE) != 0)
+        return 0;
+    if ((addr % PGSIZE) != 0)
+        return 0;
+    if (prot != PROT_READ && prot != (PROT_READ | PROT_WRITE))
+        return 0;
+
+    uint64 start = MMAPBASE + addr;
+    if (start < MMAPBASE)
+        return 0;
+    if (start + (uint64) length < start)
+        return 0;
+    if (start + (uint64) length > TRAPFRAME)
+        return 0;
+
+    struct proc *p = myproc();
+    struct file *f = 0;
+
+    if (flags & MAP_ANONYMOUS) {
+        if (fd != -1 || offset != 0)
+            return 0;
+    } else {
+        if (fd < 0 || fd >= NOFILE)
+            return 0;
+        if (offset < 0)
+            return 0;
+        f = p->ofile[fd];
+        if (f == 0)
+            return 0;
+        if (f->type != FD_INODE)
+            return 0;
+        if (!f->readable)
+            return 0;
+        if ((prot & PROT_WRITE) && !f->writable)
+            return 0;
+    }
+
+    int slot = -1;
+    for (int i = 0; i < NMMAP; i++) {
+        if (p->mmap_areas[i].length == 0) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0)
+        return 0;
+
+    struct mmap_area *m = &p->mmap_areas[slot];
+    m->addr = start;
+    m->length = length;
+    m->offset = offset;
+    m->prot = prot;
+    m->flags = flags;
+    m->p = p;
+    m->f = f ? filedup(f) : 0;
+
+    if (flags & MAP_POPULATE) {
+        for (uint64 va = start; va < start + (uint64) length; va += PGSIZE) {
+            if (mmap_fault(p, va, 0) != 1) {
+                kmunmap(p, start);
+                return 0;
+            }
+        }
+    }
+
+    return start;
+}
+
+uint64
+sys_munmap(void) {
+    uint64 addr;
+    argaddr(0, &addr);
+    return kmunmap(myproc(), addr);
 }
 
 uint64

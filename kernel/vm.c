@@ -7,6 +7,8 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "fs.h"
+#include "sleeplock.h"
+#include "file.h"
 
 /*
  * the kernel's page table.
@@ -336,7 +338,9 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len) {
 
         pa0 = walkaddr(pagetable, va0);
         if (pa0 == 0) {
-            if ((pa0 = vmfault(pagetable, va0, 0)) == 0) {
+            if (mmap_fault(myproc(), va0, 1) == 1) {
+                pa0 = walkaddr(pagetable, va0);
+            } else if ((pa0 = vmfault(pagetable, va0, 0)) == 0) {
                 return -1;
             }
         }
@@ -369,7 +373,9 @@ copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len) {
         va0 = PGROUNDDOWN(srcva);
         pa0 = walkaddr(pagetable, va0);
         if (pa0 == 0) {
-            if ((pa0 = vmfault(pagetable, va0, 0)) == 0) {
+            if (mmap_fault(myproc(), va0, 0) == 1) {
+                pa0 = walkaddr(pagetable, va0);
+            } else if ((pa0 = vmfault(pagetable, va0, 0)) == 0) {
                 return -1;
             }
         }
@@ -461,6 +467,117 @@ ismapped(pagetable_t pagetable, uint64 va) {
     }
     if (*pte & PTE_V) {
         return 1;
+    }
+    return 0;
+}
+
+static struct mmap_area *
+find_mmap_area(struct proc *p, uint64 va) {
+    for (int i = 0; i < NMMAP; i++) {
+        struct mmap_area *m = &p->mmap_areas[i];
+        if (m->length == 0) continue;
+        if (va >= m->addr && va < m->addr + (uint64) m->length)
+            return m;
+    }
+    return 0;
+}
+
+static void
+free_mmap_pages(pagetable_t pt, uint64 addr, int length) {
+    for (uint64 va = addr; va < addr + (uint64) length; va += PGSIZE) {
+        pte_t *pte = walk(pt, va, 0);
+        if (pte == 0) continue;
+        if ((*pte & PTE_V) == 0) continue;
+        kfree((void *) PTE2PA(*pte));
+        *pte = 0;
+    }
+}
+
+int
+mmap_fault(struct proc *p, uint64 va, int write) {
+    struct mmap_area *m = find_mmap_area(p, va);
+    if (m == 0)
+        return -1;
+    if (write && !(m->prot & PROT_WRITE))
+        return -1;
+
+    va = PGROUNDDOWN(va);
+    if (ismapped(p->pagetable, va))
+        return -1;
+
+    char *mem = kalloc();
+    if (mem == 0)
+        return -1;
+    memset(mem, 0, PGSIZE);
+
+    if (!(m->flags & MAP_ANONYMOUS) && m->f != 0) {
+        uint file_off = (uint) m->offset + (uint) (va - m->addr);
+        ilock(m->f->ip);
+        readi(m->f->ip, 0, (uint64) mem, file_off, PGSIZE);
+        iunlock(m->f->ip);
+    }
+
+    int perm = PTE_U | PTE_R;
+    if (m->prot & PROT_WRITE) perm |= PTE_W;
+
+    if (mappages(p->pagetable, va, PGSIZE, (uint64) mem, perm) != 0) {
+        kfree(mem);
+        return -1;
+    }
+    return 1;
+}
+
+int
+kmunmap(struct proc *p, uint64 addr) {
+    if ((addr % PGSIZE) != 0)
+        return -1;
+    for (int i = 0; i < NMMAP; i++) {
+        struct mmap_area *m = &p->mmap_areas[i];
+        if (m->length == 0) continue;
+        if (m->addr != addr) continue;
+        free_mmap_pages(p->pagetable, m->addr, m->length);
+        if (m->f) fileclose(m->f);
+        memset(m, 0, sizeof(*m));
+        return 1;
+    }
+    return -1;
+}
+
+// unmap all of p mmap_areas.
+void
+exit_mmap(struct proc *p) {
+    for (int i = 0; i < NMMAP; i++) {
+        struct mmap_area *m = &p->mmap_areas[i];
+        if (m->length == 0) continue;
+        free_mmap_pages(p->pagetable, m->addr, m->length);
+        if (m->f) fileclose(m->f);
+        memset(m, 0, sizeof(*m));
+    }
+}
+
+int
+dup_mmap(struct proc *parent, struct proc *child) {
+    for (int i = 0; i < NMMAP; i++) {
+        struct mmap_area *pm = &parent->mmap_areas[i];
+        if (pm->length == 0) continue;
+
+        struct mmap_area *cm = &child->mmap_areas[i];
+        *cm = *pm;
+        cm->p = child;
+        if (pm->f) cm->f = filedup(pm->f);
+
+        for (uint64 va = pm->addr; va < pm->addr + (uint64) pm->length; va += PGSIZE) {
+            pte_t *src = walk(parent->pagetable, va, 0);
+            if (src == 0 || (*src & PTE_V) == 0) continue;
+            char *mem = kalloc();
+            if (mem == 0)
+                return -1;
+            memmove(mem, (void *) PTE2PA(*src), PGSIZE);
+            if (mappages(child->pagetable, va, PGSIZE, (uint64) mem, PTE_FLAGS(*src)) != 0) {
+                kfree(mem);
+                return -1;
+            }
+        }
     }
     return 0;
 }
