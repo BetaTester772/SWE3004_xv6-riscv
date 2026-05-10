@@ -483,6 +483,27 @@ find_mmap_area(struct proc *p, uint64 va) {
 }
 
 static void
+freewalk_safe(pagetable_t pt, uint64 va) {
+    pte_t *l2e = &pt[PX(2, va)];
+    if ((*l2e & PTE_V) == 0) return;
+    pagetable_t l1pt = (pagetable_t) PTE2PA(*l2e);
+
+    pte_t *l1e = &l1pt[PX(1, va)];
+    if ((*l1e & PTE_V) == 0) return;
+    pagetable_t l0pt = (pagetable_t) PTE2PA(*l1e);
+
+    for (int i = 0; i < 512; i++)
+        if (l0pt[i] != 0) return;
+    kfree((void *) l0pt);
+    *l1e = 0;
+
+    for (int i = 0; i < 512; i++)
+        if (l1pt[i] != 0) return;
+    kfree((void *) l1pt);
+    *l2e = 0;
+}
+
+static void
 free_mmap_pages(pagetable_t pt, uint64 addr, int length) {
     for (uint64 va = addr; va < addr + (uint64) length; va += PGSIZE) {
         pte_t *pte = walk(pt, va, 0);
@@ -491,6 +512,11 @@ free_mmap_pages(pagetable_t pt, uint64 addr, int length) {
         kfree((void *) PTE2PA(*pte));
         *pte = 0;
     }
+    uint64 region = 1L << 21;
+    uint64 first = addr & ~(region - 1);
+    uint64 limit = (addr + (uint64) length + region - 1) & ~(region - 1);
+    for (uint64 va = first; va < limit; va += region)
+        freewalk_safe(pt, va);
 }
 
 int
