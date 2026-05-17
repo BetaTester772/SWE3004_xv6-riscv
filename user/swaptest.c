@@ -65,10 +65,55 @@ test_force_swap_out(void) {
     sbrk(-N * PGSZ);
 }
 
+static void
+test_fork_after_swap_out(void) {
+    int N = 1024;
+    char *p = sbrk(N * PGSZ);
+    if (p == (char *) -1) {
+        check("fork_after_swap_out sbrk", 0);
+        return;
+    }
+    for (int i = 0; i < N; i++)
+        p[i * PGSZ] = (char) (i & 0xff);
+
+    int M = 1024;
+    char *q = sbrk(M * PGSZ);
+    if (q == (char *) -1) {
+        check("fork_after_swap_out sbrk2", 0);
+        sbrk(-N * PGSZ);
+        return;
+    }
+    for (int i = 0; i < M; i++)
+        q[i * PGSZ] = (char) ((i + 1) & 0xff);
+
+    int pid = fork();
+    if (pid < 0) {
+        check("fork_after_swap_out fork", 0);
+        sbrk(-(N + M) * PGSZ);
+        return;
+    }
+    if (pid == 0) {
+        for (int i = 0; i < N; i++) {
+            if (p[i * PGSZ] != (char) (i & 0xff)) {
+                printf("child mismatch at %d: got %d want %d\n",
+                       i, p[i * PGSZ], (char) (i & 0xff));
+                exit(1);
+            }
+        }
+        exit(0);
+    }
+    int status;
+    wait(&status);
+    check("fork_after_swap_out child sees data", status == 0);
+
+    sbrk(-(N + M) * PGSZ);
+}
+
 int
 main(void) {
     test_baseline_no_swap();
     test_force_swap_out();
+    test_fork_after_swap_out();
     printf("\n== swaptest summary ==  PASS=%d  FAIL=%d\n", pass_cnt, fail_cnt);
     exit(0);
 }
