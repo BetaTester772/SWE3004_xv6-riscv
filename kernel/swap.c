@@ -5,6 +5,72 @@
 #include "spinlock.h"
 #include "defs.h"
 
+extern struct page pages[];
+extern struct page *page_lru_head;
+extern int num_lru_pages;
+
+struct spinlock lru_lock;
+
 void
 swap_init(void) {
+    initlock(&lru_lock, "lru");
+    page_lru_head = 0;
+    num_lru_pages = 0;
+    for (int i = 0; i < PHYSTOP / PGSIZE; i++) {
+        pages[i].next = 0;
+        pages[i].prev = 0;
+        pages[i].pagetable = 0;
+        pages[i].vaddr = 0;
+    }
+}
+
+void
+lru_add(uint64 pa, pagetable_t pt, uint64 va) {
+    if (pa < KERNBASE || pa >= PHYSTOP)
+        panic("lru_add: pa out of range");
+    struct page *pg = &pages[pa / PGSIZE];
+
+    acquire(&lru_lock);
+    pg->pagetable = pt;
+    pg->vaddr = (char *) va;
+    if (page_lru_head == 0) {
+        pg->next = pg;
+        pg->prev = pg;
+        page_lru_head = pg;
+    } else {
+        struct page *tail = page_lru_head->prev;
+        pg->prev = tail;
+        pg->next = page_lru_head;
+        tail->next = pg;
+        page_lru_head->prev = pg;
+    }
+    num_lru_pages++;
+    release(&lru_lock);
+}
+
+void
+lru_remove(uint64 pa) {
+    if (pa < KERNBASE || pa >= PHYSTOP)
+        return;
+    struct page *pg = &pages[pa / PGSIZE];
+
+    acquire(&lru_lock);
+    if (pg->pagetable == 0) {
+        release(&lru_lock);
+        return;
+    }
+    if (pg->next == pg) {
+        page_lru_head = 0;
+    } else {
+        pg->prev->next = pg->next;
+        pg->next->prev = pg->prev;
+        if (page_lru_head == pg)
+            page_lru_head = pg->next;
+    }
+    pg->next = 0;
+    pg->prev = 0;
+    pg->pagetable = 0;
+    pg->vaddr = 0;
+    num_lru_pages--;
+    release(&lru_lock);
 }
