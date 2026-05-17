@@ -75,13 +75,20 @@ void *
 kalloc(void) {
     struct run *r;
 
-    acquire(&kmem.lock);
-    r = kmem.freelist;
-    if (r)
-        kmem.freelist = r->next;
-    release(&kmem.lock);
+    for (;;) {
+        acquire(&kmem.lock);
+        r = kmem.freelist;
+        if (r)
+            kmem.freelist = r->next;
+        release(&kmem.lock);
 
-    if (r)
-        memset((char *) r, 5, PGSIZE); // fill with junk
-    return (void *) r;
+        if (r) {
+            memset((char *) r, 5, PGSIZE);
+            return (void *) r;
+        }
+        if (swap_out() != 0) {
+            printf("kalloc: out of memory\n");
+            return 0;
+        }
+    }
 }
