@@ -9,8 +9,8 @@
 #include "memlayout.h"
 
 
-int main () {
-	int a, b;
+int main() {
+    int a, b;
 
     swapstat(&a, &b);
 }

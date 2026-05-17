@@ -13,5 +13,5 @@
 #define MAXPATH      128   // maximum file path name
 #define USERSTACK    1     // user stack pages
 // pa4: parameters
-#define SWAPBASE     2000	
+#define SWAPBASE     2000
 #define SWAPMAX		(30000 - SWAPBASE)
