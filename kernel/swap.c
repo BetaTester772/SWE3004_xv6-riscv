@@ -80,7 +80,6 @@ lru_remove(uint64 pa) {
     release(&lru_lock);
 }
 
-__attribute__((unused))
 static int
 swap_alloc_locked(void) {
     for (int i = 0; i < NSWAP_SLOTS; i++) {
@@ -112,7 +111,6 @@ swap_free(int slot) {
     release(&lru_lock);
 }
 
-__attribute__((unused))
 static struct page *
 clock_victim_locked(void) {
     if (page_lru_head == 0)
@@ -148,5 +146,50 @@ clock_victim_locked(void) {
         num_lru_pages--;
         return victim;
     }
+    return 0;
+}
+
+int
+swap_out(void) {
+    acquire(&lru_lock);
+    struct page *victim = clock_victim_locked();
+    if (victim == 0) {
+        release(&lru_lock);
+        return -1;
+    }
+    uint64 pa = (uint64) (victim - pages) * PGSIZE;
+    pagetable_t pt = victim->pagetable;
+    uint64 va = (uint64) victim->vaddr;
+    int slot = swap_alloc_locked();
+    if (slot < 0) {
+        if (page_lru_head == 0) {
+            victim->next = victim;
+            victim->prev = victim;
+            page_lru_head = victim;
+        } else {
+            struct page *tail = page_lru_head->prev;
+            victim->prev = tail;
+            victim->next = page_lru_head;
+            tail->next = victim;
+            page_lru_head->prev = victim;
+        }
+        num_lru_pages++;
+        release(&lru_lock);
+        panic("swap_out: swap space exhausted");
+    }
+    victim->pagetable = 0;
+    victim->vaddr = 0;
+    release(&lru_lock);
+
+    swapwrite(pa, slot);
+
+    acquire(&lru_lock);
+    pte_t *pte = walk(pt, va, 0);
+    int flags = PTE_FLAGS(*pte) & ~PTE_V;
+    *pte = PA2PTE((uint64) slot << PGSHIFT) | flags;
+    sfence_vma();
+    release(&lru_lock);
+
+    kfree((void *) pa);
     return 0;
 }
