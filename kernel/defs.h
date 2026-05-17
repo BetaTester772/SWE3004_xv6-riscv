@@ -287,6 +287,9 @@ int copyin(pagetable_t, char *, uint64, uint64);
 
 int copyinstr(pagetable_t, char *, uint64, uint64);
 
+// swap.c
+void swap_init(void);
+
 // plic.c
 void plicinit(void);
 
