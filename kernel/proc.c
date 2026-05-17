@@ -275,9 +275,11 @@ fork(void) {
     if ((np = allocproc()) == 0) {
         return -1;
     }
+    release(&np->lock);
 
     // Copy user memory from parent to child.
     if (uvmcopy(p->pagetable, np->pagetable, p->sz) < 0) {
+        acquire(&np->lock);
         freeproc(np);
         release(&np->lock);
         return -1;
@@ -299,8 +301,6 @@ fork(void) {
     safestrcpy(np->name, p->name, sizeof(p->name));
 
     pid = np->pid;
-
-    release(&np->lock);
 
     acquire(&wait_lock);
     np->parent = p;
