@@ -111,3 +111,42 @@ swap_free(int slot) {
     swap_free_locked(slot);
     release(&lru_lock);
 }
+
+__attribute__((unused))
+static struct page *
+clock_victim_locked(void) {
+    if (page_lru_head == 0)
+        return 0;
+
+    int budget = 2 * num_lru_pages;
+    struct page *cursor = page_lru_head;
+
+    while (budget-- > 0) {
+        pte_t *pte = walk(cursor->pagetable, (uint64) cursor->vaddr, 0);
+        if (pte == 0 || (*pte & PTE_V) == 0) {
+            cursor = cursor->next;
+            continue;
+        }
+        if (*pte & PTE_A) {
+            *pte &= ~PTE_A;
+            sfence_vma();
+            page_lru_head = cursor->next;
+            cursor = page_lru_head;
+            continue;
+        }
+        struct page *victim = cursor;
+        if (victim->next == victim) {
+            page_lru_head = 0;
+        } else {
+            victim->prev->next = victim->next;
+            victim->next->prev = victim->prev;
+            if (page_lru_head == victim)
+                page_lru_head = victim->next;
+        }
+        victim->next = 0;
+        victim->prev = 0;
+        num_lru_pages--;
+        return victim;
+    }
+    return 0;
+}
