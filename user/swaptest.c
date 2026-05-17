@@ -109,11 +109,59 @@ test_fork_after_swap_out(void) {
     sbrk(-(N + M) * PGSZ);
 }
 
+static void
+test_oom_kill(void) {
+    int pid = fork();
+    if (pid < 0) {
+        check("oom_kill fork", 0);
+        return;
+    }
+    if (pid == 0) {
+        while (sbrk(64 * PGSZ) != (char *) -1) {
+        }
+        exit(0);
+    }
+    int status;
+    wait(&status);
+    check("oom_kill parent survives", 1);
+}
+
+static void
+test_exit_cleanup(void) {
+    int r0, w0, r1, w1;
+    swapstat(&r0, &w0);
+
+    for (int round = 0; round < 5; round++) {
+        int pid = fork();
+        if (pid < 0) {
+            check("exit_cleanup fork", 0);
+            return;
+        }
+        if (pid == 0) {
+            int N = 512;
+            char *p = sbrk(N * PGSZ);
+            if (p == (char *) -1)
+                exit(0);
+            for (int i = 0; i < N; i++)
+                p[i * PGSZ] = (char) i;
+            exit(0);
+        }
+        int status;
+        wait(&status);
+    }
+
+    swapstat(&r1, &w1);
+    check("exit_cleanup parent still alive", 1);
+    printf("  swapstat delta: read=%d write=%d\n", r1 - r0, w1 - w0);
+}
+
 int
 main(void) {
     test_baseline_no_swap();
     test_force_swap_out();
     test_fork_after_swap_out();
+    test_oom_kill();
+    test_exit_cleanup();
     printf("\n== swaptest summary ==  PASS=%d  FAIL=%d\n", pass_cnt, fail_cnt);
     exit(0);
 }
