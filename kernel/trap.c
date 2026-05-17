@@ -64,6 +64,13 @@ usertrap(void) {
         syscall();
     } else if ((which_dev = devintr()) != 0) {
         // ok
+    } else if (r_scause() == 13 || r_scause() == 15) {
+        uint64 va = r_stval();
+        if (va >= MAXVA || swap_in(p->pagetable, va) != 0) {
+            printf("usertrap(): page fault scause 0x%lx pid=%d va=0x%lx\n",
+                   r_scause(), p->pid, va);
+            setkilled(p);
+        }
     } else {
         printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
         printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());

@@ -193,3 +193,35 @@ swap_out(void) {
     kfree((void *) pa);
     return 0;
 }
+
+int
+swap_in(pagetable_t pt, uint64 va) {
+    va = PGROUNDDOWN(va);
+    pte_t *pte = walk(pt, va, 0);
+    if (pte == 0)
+        return -1;
+    if (*pte == 0 || (*pte & PTE_V) || !(*pte & PTE_U))
+        return -1;
+
+    int slot = (int) (PTE2PA(*pte) >> PGSHIFT);
+    char *mem = kalloc();
+    if (mem == 0)
+        return -1;
+
+    swapread((uint64) mem, slot);
+
+    acquire(&lru_lock);
+    if (*pte & PTE_V) {
+        release(&lru_lock);
+        kfree(mem);
+        return 0;
+    }
+    swap_free_locked(slot);
+    int flags = PTE_FLAGS(*pte) | PTE_V;
+    *pte = PA2PTE((uint64) mem) | flags;
+    sfence_vma();
+    release(&lru_lock);
+
+    lru_add((uint64) mem, pt, va);
+    return 0;
+}
