@@ -350,6 +350,8 @@ uvmclear(pagetable_t pagetable, uint64 va) {
     pte = walk(pagetable, va, 0);
     if (pte == 0)
         panic("uvmclear");
+    if (*pte & PTE_V)
+        lru_remove(PTE2PA(*pte));
     *pte &= ~PTE_U;
 }
 
