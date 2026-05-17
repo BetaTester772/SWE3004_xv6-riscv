@@ -2,8 +2,73 @@
 #include "kernel/stat.h"
 #include "user/user.h"
 
-int main() {
-    int a = -1, b = -1;
-    swapstat(&a, &b);
-    printf("a: %d, b: %d\n", a, b);
+#define PGSZ 4096
+
+static int
+fail_cnt, pass_cnt;
+
+static void
+check(const char *name, int ok) {
+    if (ok) {
+        pass_cnt++;
+        printf("PASS: %s\n", name);
+    } else {
+        fail_cnt++;
+        printf("FAIL: %s\n", name);
+    }
+}
+
+static void
+test_baseline_no_swap(void) {
+    int r0, w0, r1, w1;
+    swapstat(&r0, &w0);
+
+    char *p = sbrk(64 * PGSZ);
+    if (p == (char *) -1) {
+        check("baseline_no_swap sbrk", 0);
+        return;
+    }
+    for (int i = 0; i < 64; i++)
+        p[i * PGSZ] = (char) (i + 1);
+    for (int i = 0; i < 64; i++)
+        check("baseline_no_swap data", p[i * PGSZ] == (char) (i + 1));
+
+    swapstat(&r1, &w1);
+    check("baseline_no_swap no swap", r1 == r0 && w1 == w0);
+
+    sbrk(-64 * PGSZ);
+}
+
+static void
+test_force_swap_out(void) {
+    int r0, w0, r1, w1;
+    swapstat(&r0, &w0);
+
+    int N = 4000;
+    char *p = sbrk(N * PGSZ);
+    if (p == (char *) -1) {
+        check("force_swap_out sbrk", 0);
+        return;
+    }
+    for (int i = 0; i < N; i++)
+        p[i * PGSZ] = (char) (i & 0xff);
+
+    swapstat(&r1, &w1);
+    check("force_swap_out wrote some pages", w1 > w0);
+
+    for (int i = 0; i < N; i++)
+        check("force_swap_out data", p[i * PGSZ] == (char) (i & 0xff));
+
+    swapstat(&r1, &w1);
+    check("force_swap_out read some pages", r1 > r0);
+
+    sbrk(-N * PGSZ);
+}
+
+int
+main(void) {
+    test_baseline_no_swap();
+    test_force_swap_out();
+    printf("\n== swaptest summary ==  PASS=%d  FAIL=%d\n", pass_cnt, fail_cnt);
+    exit(0);
 }
