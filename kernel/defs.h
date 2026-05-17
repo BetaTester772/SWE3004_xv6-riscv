@@ -291,6 +291,7 @@ int copyinstr(pagetable_t, char *, uint64, uint64);
 void swap_init(void);
 void lru_add(uint64 pa, pagetable_t pt, uint64 va);
 void lru_remove(uint64 pa);
+void swap_free(int slot);
 
 // plic.c
 void plicinit(void);
