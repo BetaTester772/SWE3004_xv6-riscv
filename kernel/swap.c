@@ -10,7 +10,7 @@ extern struct page pages[];
 extern struct page *page_lru_head;
 extern int num_lru_pages;
 
-#define NSWAP_SLOTS (SWAPMAX / (PGSIZE / BSIZE))
+#define MAX_SLOTS (SWAPMAX / (PGSIZE / BSIZE))
 static char swap_bitmap[PGSIZE];
 
 struct spinlock lru_lock;
@@ -32,7 +32,7 @@ swap_init(void) {
 void
 lru_add(uint64 pa, pagetable_t pt, uint64 va) {
     if (pa < KERNBASE || pa >= PHYSTOP)
-        panic("lru_add: pa out of range");
+        panic("lru_add: bad pa");
     struct page *pg = &pages[pa / PGSIZE];
 
     acquire(&lru_lock);
@@ -81,8 +81,8 @@ lru_remove(uint64 pa) {
 }
 
 static int
-swap_alloc_locked(void) {
-    for (int i = 0; i < NSWAP_SLOTS; i++) {
+alloc_slot(void) {
+    for (int i = 0; i < MAX_SLOTS; i++) {
         int byte = i / 8;
         int bit = i % 8;
         if ((swap_bitmap[byte] & (1 << bit)) == 0) {
@@ -94,57 +94,56 @@ swap_alloc_locked(void) {
 }
 
 static void
-swap_free_locked(int slot) {
-    if (slot < 0 || slot >= NSWAP_SLOTS)
-        panic("swap_free_locked: bad slot");
+free_slot(int slot) {
+    if (slot < 0 || slot >= MAX_SLOTS)
+        panic("free_slot: bad slot");
     int byte = slot / 8;
     int bit = slot % 8;
     if ((swap_bitmap[byte] & (1 << bit)) == 0)
-        panic("swap_free_locked: double free");
+        panic("free_slot: double free");
     swap_bitmap[byte] &= ~(1 << bit);
 }
 
 void
 swap_free(int slot) {
     acquire(&lru_lock);
-    swap_free_locked(slot);
+    free_slot(slot);
     release(&lru_lock);
 }
 
 static struct page *
-clock_victim_locked(void) {
+pick_victim(void) {
     if (page_lru_head == 0)
         return 0;
 
     int budget = 2 * num_lru_pages;
-    struct page *cursor = page_lru_head;
+    struct page *p = page_lru_head;
 
     while (budget-- > 0) {
-        pte_t *pte = walk(cursor->pagetable, (uint64) cursor->vaddr, 0);
+        pte_t *pte = walk(p->pagetable, (uint64) p->vaddr, 0);
         if (pte == 0 || (*pte & PTE_V) == 0) {
-            cursor = cursor->next;
+            p = p->next;
             continue;
         }
         if (*pte & PTE_A) {
             *pte &= ~PTE_A;
             sfence_vma();
-            page_lru_head = cursor->next;
-            cursor = page_lru_head;
+            page_lru_head = p->next;
+            p = page_lru_head;
             continue;
         }
-        struct page *victim = cursor;
-        if (victim->next == victim) {
+        if (p->next == p) {
             page_lru_head = 0;
         } else {
-            victim->prev->next = victim->next;
-            victim->next->prev = victim->prev;
-            if (page_lru_head == victim)
-                page_lru_head = victim->next;
+            p->prev->next = p->next;
+            p->next->prev = p->prev;
+            if (page_lru_head == p)
+                page_lru_head = p->next;
         }
-        victim->next = 0;
-        victim->prev = 0;
+        p->next = 0;
+        p->prev = 0;
         num_lru_pages--;
-        return victim;
+        return p;
     }
     return 0;
 }
@@ -152,7 +151,7 @@ clock_victim_locked(void) {
 int
 swap_out(void) {
     acquire(&lru_lock);
-    struct page *victim = clock_victim_locked();
+    struct page *victim = pick_victim();
     if (victim == 0) {
         release(&lru_lock);
         return -1;
@@ -160,23 +159,9 @@ swap_out(void) {
     uint64 pa = (uint64) (victim - pages) * PGSIZE;
     pagetable_t pt = victim->pagetable;
     uint64 va = (uint64) victim->vaddr;
-    int slot = swap_alloc_locked();
-    if (slot < 0) {
-        if (page_lru_head == 0) {
-            victim->next = victim;
-            victim->prev = victim;
-            page_lru_head = victim;
-        } else {
-            struct page *tail = page_lru_head->prev;
-            victim->prev = tail;
-            victim->next = page_lru_head;
-            tail->next = victim;
-            page_lru_head->prev = victim;
-        }
-        num_lru_pages++;
-        release(&lru_lock);
-        panic("swap_out: swap space exhausted");
-    }
+    int slot = alloc_slot();
+    if (slot < 0)
+        panic("swap_out: no slot");
     victim->pagetable = 0;
     victim->vaddr = 0;
     release(&lru_lock);
@@ -216,7 +201,7 @@ swap_in(pagetable_t pt, uint64 va) {
         kfree(mem);
         return 0;
     }
-    swap_free_locked(slot);
+    free_slot(slot);
     int flags = PTE_FLAGS(*pte) | PTE_V;
     *pte = PA2PTE((uint64) mem) | flags;
     sfence_vma();
