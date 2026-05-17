@@ -160,8 +160,22 @@ swap_out(void) {
     pagetable_t pt = victim->pagetable;
     uint64 va = (uint64) victim->vaddr;
     int slot = alloc_slot();
-    if (slot < 0)
-        panic("swap_out: no slot");
+    if (slot < 0) {
+        if (page_lru_head == 0) {
+            victim->next = victim;
+            victim->prev = victim;
+            page_lru_head = victim;
+        } else {
+            struct page *tail = page_lru_head->prev;
+            victim->prev = tail;
+            victim->next = page_lru_head;
+            tail->next = victim;
+            page_lru_head->prev = victim;
+        }
+        num_lru_pages++;
+        release(&lru_lock);
+        return -1;
+    }
     victim->pagetable = 0;
     victim->vaddr = 0;
     release(&lru_lock);
