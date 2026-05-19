@@ -60,6 +60,15 @@ int
 consolewrite(int user_src, uint64 src, int n) {
     int i;
 
+    if (user_src) {
+        struct proc *p = myproc();
+        for (uint64 va = PGROUNDDOWN(src); va < src + n; va += PGSIZE) {
+            pte_t *pte = walk(p->pagetable, va, 0);
+            if (pte && *pte != 0 && (*pte & PTE_V) == 0 && (*pte & PTE_U))
+                swap_in(p->pagetable, va);
+        }
+    }
+
     for (i = 0; i < n; i++) {
         char c;
         if (either_copyin(&c, user_src, src + i, 1) == -1)
@@ -81,6 +90,15 @@ consoleread(int user_dst, uint64 dst, int n) {
     uint target;
     int c;
     char cbuf;
+
+    if (user_dst) {
+        struct proc *p = myproc();
+        for (uint64 va = PGROUNDDOWN(dst); va < dst + n; va += PGSIZE) {
+            pte_t *pte = walk(p->pagetable, va, 0);
+            if (pte && *pte != 0 && (*pte & PTE_V) == 0 && (*pte & PTE_U))
+                swap_in(p->pagetable, va);
+        }
+    }
 
     target = n;
     acquire(&cons.lock);
