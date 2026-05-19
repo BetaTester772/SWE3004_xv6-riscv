@@ -66,6 +66,72 @@ test_force_swap_out(void) {
 }
 
 static void
+test_clock_algo(void) {
+    int r0, w0, r1, w1;
+    int N = 1000;
+    char *p = sbrk(N * PGSZ);
+    if (p == (char *) -1) {
+        check("clock_algo sbrk init", 0);
+        return;
+    }
+    for (int i = 0; i < N; i++)
+        p[i * PGSZ] = (char) (i & 0xff);
+    for (int i = 0; i < N; i += 2) {
+        char temp = p[i * PGSZ];
+        p[i * PGSZ] = temp;
+    }
+
+    swapstat(&r0, &w0);
+
+    int M = 3500;
+    char *q = sbrk(M * PGSZ);
+    if (q == (char *) -1) {
+        check("clock_algo sbrk force swap", 0);
+        sbrk(-N * PGSZ);
+        return;
+    }
+    for (int i = 0; i < M; i++)
+        q[i * PGSZ] = (char) ((i + 5) & 0xff);
+
+    swapstat(&r1, &w1);
+    check("clock_algo triggers swap-out", w1 > w0);
+
+    int data_ok = 1;
+    for (int i = 0; i < N; i++)
+        if (p[i * PGSZ] != (char) (i & 0xff))
+            data_ok = 0;
+    for (int i = 0; i < M; i++)
+        if (q[i * PGSZ] != (char) ((i + 5) & 0xff))
+            data_ok = 0;
+    check("clock_algo data integrity after swaps", data_ok);
+
+    sbrk(-(N + M) * PGSZ);
+}
+
+static void
+test_sbrk_shrink(void) {
+    int N = 3000;
+    char *p = sbrk(N * PGSZ);
+    if (p == (char *) -1) {
+        check("sbrk_shrink init sbrk", 0);
+        return;
+    }
+    for (int i = 0; i < N; i++)
+        p[i * PGSZ] = 'A';
+
+    char *ret = sbrk(-(N / 2) * PGSZ);
+    check("sbrk_shrink negative sbrk success", ret != (char *) -1);
+
+    int data_ok = 1;
+    for (int i = 0; i < N / 2; i++)
+        if (p[i * PGSZ] != 'A')
+            data_ok = 0;
+    check("sbrk_shrink remaining data integrity", data_ok);
+
+    sbrk(-(N / 2) * PGSZ);
+}
+
+static void
 test_fork_after_swap_out(void) {
     int N = 1024;
     char *p = sbrk(N * PGSZ);
@@ -159,7 +225,9 @@ int
 main(void) {
     test_baseline_no_swap();
     test_force_swap_out();
+    test_clock_algo();
     test_fork_after_swap_out();
+    test_sbrk_shrink();
     test_oom_kill();
     test_exit_cleanup();
     printf("\n== swaptest summary ==  PASS=%d  FAIL=%d\n", pass_cnt, fail_cnt);
