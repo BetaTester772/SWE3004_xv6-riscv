@@ -77,6 +77,8 @@ pipewrite(struct pipe *pi, uint64 addr, int n) {
     struct proc *pr = myproc();
 
     for (uint64 va = PGROUNDDOWN(addr); va < addr + n; va += PGSIZE) {
+        if (va >= MAXVA)
+            break;
         pte_t *pte = walk(pr->pagetable, va, 0);
         if (pte && *pte != 0 && (*pte & PTE_V) == 0 && (*pte & PTE_U))
             swap_in(pr->pagetable, va);
@@ -113,6 +115,8 @@ piperead(struct pipe *pi, uint64 addr, int n) {
     char ch;
 
     for (uint64 va = PGROUNDDOWN(addr); va < addr + n; va += PGSIZE) {
+        if (va >= MAXVA)
+            break;
         pte_t *pte = walk(pr->pagetable, va, 0);
         if (pte && *pte != 0 && (*pte & PTE_V) == 0 && (*pte & PTE_U))
             swap_in(pr->pagetable, va);

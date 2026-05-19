@@ -63,6 +63,8 @@ consolewrite(int user_src, uint64 src, int n) {
     if (user_src) {
         struct proc *p = myproc();
         for (uint64 va = PGROUNDDOWN(src); va < src + n; va += PGSIZE) {
+            if (va >= MAXVA)
+                break;
             pte_t *pte = walk(p->pagetable, va, 0);
             if (pte && *pte != 0 && (*pte & PTE_V) == 0 && (*pte & PTE_U))
                 swap_in(p->pagetable, va);
@@ -94,6 +96,8 @@ consoleread(int user_dst, uint64 dst, int n) {
     if (user_dst) {
         struct proc *p = myproc();
         for (uint64 va = PGROUNDDOWN(dst); va < dst + n; va += PGSIZE) {
+            if (va >= MAXVA)
+                break;
             pte_t *pte = walk(p->pagetable, va, 0);
             if (pte && *pte != 0 && (*pte & PTE_V) == 0 && (*pte & PTE_U))
                 swap_in(p->pagetable, va);
