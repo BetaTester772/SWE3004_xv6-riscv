@@ -522,6 +522,13 @@ sys_swapstat(void) {
     argaddr(0, &user_nr_read_ptr);
     argaddr(1, &user_nr_write_ptr);
 
+    pte_t *pte = walk(p->pagetable, user_nr_read_ptr, 0);
+    if (pte && *pte != 0 && (*pte & PTE_V) == 0 && (*pte & PTE_U))
+        swap_in(p->pagetable, user_nr_read_ptr);
+    pte = walk(p->pagetable, user_nr_write_ptr, 0);
+    if (pte && *pte != 0 && (*pte & PTE_V) == 0 && (*pte & PTE_U))
+        swap_in(p->pagetable, user_nr_write_ptr);
+
     if (copyout(p->pagetable, user_nr_read_ptr, (char *) &nr_sectors_read, sizeof(int)) < 0 ||
         copyout(p->pagetable, user_nr_write_ptr, (char *) &nr_sectors_write, sizeof(int)) < 0)
         return -1;
