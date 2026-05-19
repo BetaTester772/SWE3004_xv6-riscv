@@ -368,13 +368,8 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len) {
         if (va0 >= MAXVA)
             return -1;
         pte = walk(pagetable, va0, 0);
-        if (pte == 0)
-            return -1;
-        if (*pte != 0 && (*pte & PTE_V) == 0 && (*pte & PTE_U)) {
-            if (swap_in(pagetable, va0) != 0)
-                return -1;
-        }
-        if ((*pte & PTE_V) == 0 || (*pte & PTE_U) == 0 || (*pte & PTE_W) == 0)
+        if (pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_U) == 0 ||
+            (*pte & PTE_W) == 0)
             return -1;
         pa0 = PTE2PA(*pte);
         n = PGSIZE - (dstva - va0);
@@ -395,13 +390,9 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len) {
 int
 copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len) {
     uint64 n, va0, pa0;
-    pte_t *pte;
 
     while (len > 0) {
         va0 = PGROUNDDOWN(srcva);
-        pte = walk(pagetable, va0, 0);
-        if (pte && *pte != 0 && (*pte & PTE_V) == 0 && (*pte & PTE_U))
-            swap_in(pagetable, va0);
         pa0 = walkaddr(pagetable, va0);
         if (pa0 == 0)
             return -1;
@@ -424,14 +415,10 @@ copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len) {
 int
 copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max) {
     uint64 n, va0, pa0;
-    pte_t *pte;
     int got_null = 0;
 
     while (got_null == 0 && max > 0) {
         va0 = PGROUNDDOWN(srcva);
-        pte = walk(pagetable, va0, 0);
-        if (pte && *pte != 0 && (*pte & PTE_V) == 0 && (*pte & PTE_U))
-            swap_in(pagetable, va0);
         pa0 = walkaddr(pagetable, va0);
         if (pa0 == 0)
             return -1;

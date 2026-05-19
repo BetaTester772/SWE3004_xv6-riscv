@@ -28,6 +28,12 @@ uint64
 sys_wait(void) {
     uint64 p;
     argaddr(0, &p);
+    if (p != 0) {
+        struct proc *me = myproc();
+        pte_t *pte = walk(me->pagetable, p, 0);
+        if (pte && *pte != 0 && (*pte & PTE_V) == 0 && (*pte & PTE_U))
+            swap_in(me->pagetable, p);
+    }
     return wait(p);
 }
 
