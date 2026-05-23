@@ -68,9 +68,9 @@ balloc(uint dev) {
     struct buf *bp;
 
     bp = 0;
-    for (b = 0; b < sb.size; b += BPB) {
+    for (b = 0; b < sb.size && b < SWAPBASE; b += BPB) {
         bp = bread(dev, BBLOCK(b, sb));
-        for (bi = 0; bi < BPB && b + bi < sb.size; bi++) {
+        for (bi = 0; bi < BPB && b + bi < sb.size && b + bi < SWAPBASE; bi++) {
             m = 1 << (bi % 8);
             if ((bp->data[bi / 8] & m) == 0) {
                 // Is block free?
