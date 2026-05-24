@@ -15,19 +15,19 @@
 #include "defs.h"
 #include "proc.h"
 
-volatile int panicking = 0; // printing a panic message
-volatile int panicked = 0; // spinning forever at end of a panic
+volatile int panicked = 0;
 
 // lock to avoid interleaving concurrent printf's.
 static struct {
     struct spinlock lock;
+    int locking;
 } pr;
 
 static char digits[] = "0123456789abcdef";
 
 static void
 printint(long long xx, int base, int sign) {
-    char buf[20];
+    char buf[16];
     int i;
     unsigned long long x;
 
@@ -61,10 +61,11 @@ printptr(uint64 x) {
 int
 printf(char *fmt, ...) {
     va_list ap;
-    int i, cx, c0, c1, c2;
+    int i, cx, c0, c1, c2, locking;
     char *s;
 
-    if (panicking == 0)
+    locking = pr.locking;
+    if (locking)
         acquire(&pr.lock);
 
     va_start(ap, fmt);
@@ -87,7 +88,7 @@ printf(char *fmt, ...) {
             printint(va_arg(ap, uint64), 10, 1);
             i += 2;
         } else if (c0 == 'u') {
-            printint(va_arg(ap, uint32), 10, 0);
+            printint(va_arg(ap, int), 10, 0);
         } else if (c0 == 'l' && c1 == 'u') {
             printint(va_arg(ap, uint64), 10, 0);
             i += 1;
@@ -95,7 +96,7 @@ printf(char *fmt, ...) {
             printint(va_arg(ap, uint64), 10, 0);
             i += 2;
         } else if (c0 == 'x') {
-            printint(va_arg(ap, uint32), 16, 0);
+            printint(va_arg(ap, int), 16, 0);
         } else if (c0 == 'l' && c1 == 'x') {
             printint(va_arg(ap, uint64), 16, 0);
             i += 1;
@@ -104,8 +105,6 @@ printf(char *fmt, ...) {
             i += 2;
         } else if (c0 == 'p') {
             printptr(va_arg(ap, uint64));
-        } else if (c0 == 'c') {
-            consputc(va_arg(ap, uint));
         } else if (c0 == 's') {
             if ((s = va_arg(ap, char*)) == 0)
                 s = "(null)";
@@ -120,10 +119,38 @@ printf(char *fmt, ...) {
             consputc('%');
             consputc(c0);
         }
+
+#if 0
+        switch (c) {
+            case 'd':
+                printint(va_arg(ap, int), 10, 1);
+                break;
+            case 'x':
+                printint(va_arg(ap, int), 16, 1);
+                break;
+            case 'p':
+                printptr(va_arg(ap, uint64));
+                break;
+            case 's':
+                if ((s = va_arg(ap, char*)) == 0)
+                    s = "(null)";
+                for (; *s; s++)
+                    consputc(*s);
+                break;
+            case '%':
+                consputc('%');
+                break;
+            default:
+                // Print unknown % sequence to draw attention.
+                consputc('%');
+                consputc(c);
+                break;
+        }
+#endif
     }
     va_end(ap);
 
-    if (panicking == 0)
+    if (locking)
         release(&pr.lock);
 
     return 0;
@@ -131,7 +158,7 @@ printf(char *fmt, ...) {
 
 void
 panic(char *s) {
-    panicking = 1;
+    pr.locking = 0;
     printf("panic: ");
     printf("%s\n", s);
     panicked = 1; // freeze uart output from other CPUs
@@ -141,4 +168,5 @@ panic(char *s) {
 void
 printfinit(void) {
     initlock(&pr.lock, "pr");
+    pr.locking = 1;
 }

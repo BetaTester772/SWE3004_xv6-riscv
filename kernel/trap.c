@@ -9,7 +9,7 @@
 struct spinlock tickslock;
 uint ticks;
 
-extern char trampoline[], uservec[];
+extern char trampoline[], uservec[], userret[];
 
 // in kernelvec.S, calls kerneltrap().
 void kernelvec();
@@ -29,10 +29,9 @@ trapinithart(void) {
 
 //
 // handle an interrupt, exception, or system call from user space.
-// called from, and returns to, trampoline.S
-// return value is user satp for trampoline.S to switch to.
+// called from trampoline.S
 //
-uint64
+void
 usertrap(void) {
     int which_dev = 0;
 
@@ -41,7 +40,7 @@ usertrap(void) {
 
     // send interrupts and exceptions to kerneltrap(),
     // since we're now in the kernel.
-    w_stvec((uint64) kernelvec); //DOC: kernelvec
+    w_stvec((uint64) kernelvec);
 
     struct proc *p = myproc();
 
@@ -52,7 +51,7 @@ usertrap(void) {
         // system call
 
         if (killed(p))
-            kexit(-1);
+            exit(-1);
 
         // sepc points to the ecall instruction,
         // but we want to return to the next instruction.
@@ -65,12 +64,11 @@ usertrap(void) {
         syscall();
     } else if ((which_dev = devintr()) != 0) {
         // ok
-    } else if (r_scause() == 13 || r_scause() == 15) {
+    } else if (r_scause() == 12 || r_scause() == 13 || r_scause() == 15) {
         uint64 va = r_stval();
-        int write = (r_scause() == 15);
-        if (mmap_fault(p, va, write) != 1 &&
-            vmfault(p->pagetable, va, !write) == 0) {
-            printf("usertrap(): page fault scause 0x%lx pid=%d va=0x%lx\n", r_scause(), p->pid, va);
+        if (va >= MAXVA || swap_in(p->pagetable, va) != 0) {
+            printf("usertrap(): page fault scause 0x%lx pid=%d va=0x%lx\n",
+                   r_scause(), p->pid, va);
             setkilled(p);
         }
     } else {
@@ -80,38 +78,25 @@ usertrap(void) {
     }
 
     if (killed(p))
-        kexit(-1);
+        exit(-1);
 
-    if (which_dev == 2) {
-        p->runtime += 1000;
-        p->vruntime += (uint64) 1024 * 1000 / p->weight;
-        p->time_slice--;
-        if (p->time_slice <= 0) {
-            p->vdeadline = p->vruntime + (uint64) 5000 * 1024 / p->weight;
-            p->time_slice = 5;
-            yield();
-        }
-    }
+    // give up the CPU if this is a timer interrupt.
+    if (which_dev == 2)
+        yield();
 
-    prepare_return();
-
-    // the user page table to switch to, for trampoline.S
-    uint64 satp = MAKE_SATP(p->pagetable);
-
-    // return to trampoline.S; satp value in a0.
-    return satp;
+    usertrapret();
 }
 
 //
-// set up trapframe and control registers for a return to user space
+// return to user space
 //
 void
-prepare_return(void) {
+usertrapret(void) {
     struct proc *p = myproc();
 
     // we're about to switch the destination of traps from
-    // kerneltrap() to usertrap(). because a trap from kernel
-    // code to usertrap would be a disaster, turn off interrupts.
+    // kerneltrap() to usertrap(), so turn off interrupts until
+    // we're back in user space, where usertrap() is correct.
     intr_off();
 
     // send syscalls, interrupts, and exceptions to uservec in trampoline.S
@@ -136,6 +121,15 @@ prepare_return(void) {
 
     // set S Exception Program Counter to the saved user pc.
     w_sepc(p->trapframe->epc);
+
+    // tell trampoline.S the user page table to switch to.
+    uint64 satp = MAKE_SATP(p->pagetable);
+
+    // jump to userret in trampoline.S at the top of memory, which
+    // switches to the user page table, restores user registers,
+    // and switches to user mode with sret.
+    uint64 trampoline_userret = TRAMPOLINE + (userret - trampoline);
+    ((void (*)(uint64)) trampoline_userret)(satp);
 }
 
 // interrupts and exceptions from kernel code go here via kernelvec,
@@ -158,17 +152,9 @@ kerneltrap() {
         panic("kerneltrap");
     }
 
-    if (which_dev == 2 && myproc() != 0) {
-        struct proc *p = myproc();
-        p->runtime += 1000;
-        p->vruntime += (uint64) 1024 * 1000 / p->weight;
-        p->time_slice--;
-        if (p->time_slice <= 0) {
-            p->vdeadline = p->vruntime + (uint64) 5000 * 1024 / p->weight;
-            p->time_slice = 5;
-            yield();
-        }
-    }
+    // give up the CPU if this is a timer interrupt.
+    if (which_dev == 2 && myproc() != 0)
+        yield();
 
     // the yield() may have caused some traps to occur,
     // so restore trap registers for use by kernelvec.S's sepc instruction.
@@ -186,9 +172,9 @@ clockintr() {
     }
 
     // ask for the next timer interrupt. this also clears
-    // the interrupt request. 100000 is about a hundredth
+    // the interrupt request. 1000000 is about a tenth
     // of a second.
-    w_stimecmp(r_time() + 100000);
+    w_stimecmp(r_time() + 1000000);
 }
 
 // check if it's an external interrupt or software interrupt,

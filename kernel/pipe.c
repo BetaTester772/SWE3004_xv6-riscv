@@ -76,6 +76,14 @@ pipewrite(struct pipe *pi, uint64 addr, int n) {
     int i = 0;
     struct proc *pr = myproc();
 
+    for (uint64 va = PGROUNDDOWN(addr); va < addr + n; va += PGSIZE) {
+        if (va >= MAXVA)
+            break;
+        pte_t *pte = walk(pr->pagetable, va, 0);
+        if (pte && *pte != 0 && (*pte & PTE_V) == 0 && (*pte & PTE_U))
+            swap_in(pr->pagetable, va);
+    }
+
     acquire(&pi->lock);
     while (i < n) {
         if (pi->readopen == 0 || killed(pr)) {
@@ -106,6 +114,14 @@ piperead(struct pipe *pi, uint64 addr, int n) {
     struct proc *pr = myproc();
     char ch;
 
+    for (uint64 va = PGROUNDDOWN(addr); va < addr + n; va += PGSIZE) {
+        if (va >= MAXVA)
+            break;
+        pte_t *pte = walk(pr->pagetable, va, 0);
+        if (pte && *pte != 0 && (*pte & PTE_V) == 0 && (*pte & PTE_U))
+            swap_in(pr->pagetable, va);
+    }
+
     acquire(&pi->lock);
     while (pi->nread == pi->nwrite && pi->writeopen) {
         //DOC: pipe-empty
@@ -119,13 +135,9 @@ piperead(struct pipe *pi, uint64 addr, int n) {
         //DOC: piperead-copy
         if (pi->nread == pi->nwrite)
             break;
-        ch = pi->data[pi->nread % PIPESIZE];
-        if (copyout(pr->pagetable, addr + i, &ch, 1) == -1) {
-            if (i == 0)
-                i = -1;
+        ch = pi->data[pi->nread++ % PIPESIZE];
+        if (copyout(pr->pagetable, addr + i, &ch, 1) == -1)
             break;
-        }
-        pi->nread++;
     }
     wakeup(&pi->nwrite); //DOC: piperead-wakeup
     release(&pi->lock);

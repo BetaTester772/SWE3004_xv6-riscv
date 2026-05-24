@@ -115,13 +115,7 @@ sys_fstat(void) {
 // Create the path new as a link to the same inode as old.
 uint64
 sys_link(void) {
-    char name[DIRSIZ],
-
-
-            new
-
-
-            [MAXPATH], old[MAXPATH];
+    char name[DIRSIZ], new[MAXPATH], old[MAXPATH];
     struct inode *dp, *ip;
 
     if (argstr(0, old, MAXPATH) < 0 || argstr(1, new, MAXPATH) < 0)
@@ -452,7 +446,7 @@ sys_exec(void) {
             goto bad;
     }
 
-    int ret = kexec(path, argv);
+    int ret = exec(path, argv);
 
     for (i = 0; i < NELEM(argv) && argv[i] != 0; i++)
         kfree(argv[i]);
@@ -491,5 +485,57 @@ sys_pipe(void) {
         fileclose(wf);
         return -1;
     }
+    return 0;
+}
+
+// pa4: swap functions sysfile
+uint64
+sys_swapread(void) {
+    uint64 ptr;
+    int blkno;
+
+    argaddr(0, &ptr);
+    argint(1, &blkno);
+
+    swapread(ptr, blkno);
+    return 0; // swapread는 void이므로 성공 시 0 반환
+}
+
+uint64
+sys_swapwrite(void) {
+    uint64 ptr;
+    int blkno;
+
+    argaddr(0, &ptr);
+    argint(1, &blkno);
+
+    swapwrite(ptr, blkno);
+    return 0; // swapwrite도 마찬가지로 0 반환
+}
+
+uint64
+sys_swapstat(void) {
+    uint64 user_nr_read_ptr;
+    uint64 user_nr_write_ptr;
+    struct proc *p = myproc();
+
+    argaddr(0, &user_nr_read_ptr);
+    argaddr(1, &user_nr_write_ptr);
+
+    if (user_nr_read_ptr < MAXVA) {
+        pte_t *pte = walk(p->pagetable, user_nr_read_ptr, 0);
+        if (pte && *pte != 0 && (*pte & PTE_V) == 0 && (*pte & PTE_U))
+            swap_in(p->pagetable, user_nr_read_ptr);
+    }
+    if (user_nr_write_ptr < MAXVA) {
+        pte_t *pte = walk(p->pagetable, user_nr_write_ptr, 0);
+        if (pte && *pte != 0 && (*pte & PTE_V) == 0 && (*pte & PTE_U))
+            swap_in(p->pagetable, user_nr_write_ptr);
+    }
+
+    if (copyout(p->pagetable, user_nr_read_ptr, (char *) &nr_sectors_read, sizeof(int)) < 0 ||
+        copyout(p->pagetable, user_nr_write_ptr, (char *) &nr_sectors_write, sizeof(int)) < 0)
+        return -1;
+
     return 0;
 }

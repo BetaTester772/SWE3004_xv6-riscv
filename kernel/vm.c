@@ -4,11 +4,7 @@
 #include "elf.h"
 #include "riscv.h"
 #include "defs.h"
-#include "spinlock.h"
-#include "proc.h"
 #include "fs.h"
-#include "sleeplock.h"
-#include "file.h"
 
 /*
  * the kernel's page table.
@@ -52,23 +48,14 @@ kvmmake(void) {
     return kpgtbl;
 }
 
-// add a mapping to the kernel page table.
-// only used when booting.
-// does not flush TLB or enable paging.
-void
-kvmmap(pagetable_t kpgtbl, uint64 va, uint64 pa, uint64 sz, int perm) {
-    if (mappages(kpgtbl, va, sz, pa, perm) != 0)
-        panic("kvmmap");
-}
-
-// Initialize the kernel_pagetable, shared by all CPUs.
+// Initialize the one kernel_pagetable
 void
 kvminit(void) {
     kernel_pagetable = kvmmake();
 }
 
-// Switch the current CPU's h/w page table register to
-// the kernel's page table, and enable paging.
+// Switch h/w page table register to the kernel's page table,
+// and enable paging.
 void
 kvminithart() {
     // wait for any previous writes to the page table memory to finish.
@@ -133,6 +120,15 @@ walkaddr(pagetable_t pagetable, uint64 va) {
     return pa;
 }
 
+// add a mapping to the kernel page table.
+// only used when booting.
+// does not flush TLB or enable paging.
+void
+kvmmap(pagetable_t kpgtbl, uint64 va, uint64 pa, uint64 sz, int perm) {
+    if (mappages(kpgtbl, va, sz, pa, perm) != 0)
+        panic("kvmmap");
+}
+
 // Create PTEs for virtual addresses starting at va that refer to
 // physical addresses starting at pa.
 // va and size MUST be page-aligned.
@@ -160,12 +156,45 @@ mappages(pagetable_t pagetable, uint64 va, uint64 size, uint64 pa, int perm) {
         if (*pte & PTE_V)
             panic("mappages: remap");
         *pte = PA2PTE(pa) | perm | PTE_V;
+        if (perm & PTE_U)
+            lru_add(pa, pagetable, a);
         if (a == last)
             break;
         a += PGSIZE;
         pa += PGSIZE;
     }
     return 0;
+}
+
+// Remove npages of mappings starting from va. va must be
+// page-aligned. The mappings must exist.
+// Optionally free the physical memory.
+void
+uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free) {
+    uint64 a;
+    pte_t *pte;
+
+    if ((va % PGSIZE) != 0)
+        panic("uvmunmap: not aligned");
+
+    for (a = va; a < va + npages * PGSIZE; a += PGSIZE) {
+        if ((pte = walk(pagetable, a, 0)) == 0)
+            panic("uvmunmap: walk");
+        if (*pte != 0 && (*pte & PTE_V) == 0 && (*pte & PTE_U)) {
+            swap_free((int) (PTE2PA(*pte) >> PGSHIFT));
+            *pte = 0;
+            continue;
+        }
+        if ((*pte & PTE_V) == 0)
+            panic("uvmunmap: not mapped");
+        if (PTE_FLAGS(*pte) == PTE_V)
+            panic("uvmunmap: not a leaf");
+        if (do_free) {
+            uint64 pa = PTE2PA(*pte);
+            kfree((void *) pa);
+        }
+        *pte = 0;
+    }
 }
 
 // create an empty user page table.
@@ -180,31 +209,22 @@ uvmcreate() {
     return pagetable;
 }
 
-// Remove npages of mappings starting from va. va must be
-// page-aligned. It's OK if the mappings don't exist.
-// Optionally free the physical memory.
+// Load the user initcode into address 0 of pagetable,
+// for the very first process.
+// sz must be less than a page.
 void
-uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free) {
-    uint64 a;
-    pte_t *pte;
+uvmfirst(pagetable_t pagetable, uchar *src, uint sz) {
+    char *mem;
 
-    if ((va % PGSIZE) != 0)
-        panic("uvmunmap: not aligned");
-
-    for (a = va; a < va + npages * PGSIZE; a += PGSIZE) {
-        if ((pte = walk(pagetable, a, 0)) == 0) // leaf page table entry allocated?
-            continue;
-        if ((*pte & PTE_V) == 0) // has physical page been allocated?
-            continue;
-        if (do_free) {
-            uint64 pa = PTE2PA(*pte);
-            kfree((void *) pa);
-        }
-        *pte = 0;
-    }
+    if (sz >= PGSIZE)
+        panic("uvmfirst: more than a page");
+    mem = kalloc();
+    memset(mem, 0, PGSIZE);
+    mappages(pagetable, 0, PGSIZE, (uint64) mem, PTE_W | PTE_R | PTE_X | PTE_U);
+    memmove(mem, src, sz);
 }
 
-// Allocate PTEs and physical memory to grow a process from oldsz to
+// Allocate PTEs and physical memory to grow process from oldsz to
 // newsz, which need not be page aligned.  Returns new size or 0 on error.
 uint64
 uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm) {
@@ -255,6 +275,11 @@ freewalk(pagetable_t pagetable) {
     // there are 2^9 = 512 PTEs in a page table.
     for (int i = 0; i < 512; i++) {
         pte_t pte = pagetable[i];
+        if (pte != 0 && (pte & PTE_V) == 0 && (pte & PTE_U)) {
+            swap_free((int) (PTE2PA(pte) >> PGSHIFT));
+            pagetable[i] = 0;
+            continue;
+        }
         if ((pte & PTE_V) && (pte & (PTE_R | PTE_W | PTE_X)) == 0) {
             // this PTE points to a lower-level page table.
             uint64 child = PTE2PA(pte);
@@ -291,9 +316,14 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz) {
 
     for (i = 0; i < sz; i += PGSIZE) {
         if ((pte = walk(old, i, 0)) == 0)
-            continue; // page table entry hasn't been allocated
+            panic("uvmcopy: pte should exist");
+        if (*pte != 0 && (*pte & PTE_V) == 0 && (*pte & PTE_U)) {
+            if (swap_in(old, i) != 0)
+                goto err;
+            pte = walk(old, i, 0);
+        }
         if ((*pte & PTE_V) == 0)
-            continue; // physical page hasn't been allocated
+            panic("uvmcopy: page not present");
         pa = PTE2PA(*pte);
         flags = PTE_FLAGS(*pte);
         if ((mem = kalloc()) == 0)
@@ -320,6 +350,8 @@ uvmclear(pagetable_t pagetable, uint64 va) {
     pte = walk(pagetable, va, 0);
     if (pte == 0)
         panic("uvmclear");
+    if (*pte & PTE_V)
+        lru_remove(PTE2PA(*pte));
     *pte &= ~PTE_U;
 }
 
@@ -335,21 +367,11 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len) {
         va0 = PGROUNDDOWN(dstva);
         if (va0 >= MAXVA)
             return -1;
-
-        pa0 = walkaddr(pagetable, va0);
-        if (pa0 == 0) {
-            if (mmap_fault(myproc(), va0, 1) == 1) {
-                pa0 = walkaddr(pagetable, va0);
-            } else if ((pa0 = vmfault(pagetable, va0, 0)) == 0) {
-                return -1;
-            }
-        }
-
         pte = walk(pagetable, va0, 0);
-        // forbid copyout over read-only user text pages.
-        if ((*pte & PTE_W) == 0)
+        if (pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_U) == 0 ||
+            (*pte & PTE_W) == 0)
             return -1;
-
+        pa0 = PTE2PA(*pte);
         n = PGSIZE - (dstva - va0);
         if (n > len)
             n = len;
@@ -372,13 +394,8 @@ copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len) {
     while (len > 0) {
         va0 = PGROUNDDOWN(srcva);
         pa0 = walkaddr(pagetable, va0);
-        if (pa0 == 0) {
-            if (mmap_fault(myproc(), va0, 0) == 1) {
-                pa0 = walkaddr(pagetable, va0);
-            } else if ((pa0 = vmfault(pagetable, va0, 0)) == 0) {
-                return -1;
-            }
-        }
+        if (pa0 == 0)
+            return -1;
         n = PGSIZE - (srcva - va0);
         if (n > len)
             n = len;
@@ -431,179 +448,4 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max) {
     } else {
         return -1;
     }
-}
-
-// allocate and map user memory if process is referencing a page
-// that was lazily allocated in sys_sbrk().
-// returns 0 if va is invalid or already mapped, or if
-// out of physical memory, and physical address if successful.
-uint64
-vmfault(pagetable_t pagetable, uint64 va, int read) {
-    uint64 mem;
-    struct proc *p = myproc();
-
-    if (va >= p->sz)
-        return 0;
-    va = PGROUNDDOWN(va);
-    if (ismapped(pagetable, va)) {
-        return 0;
-    }
-    mem = (uint64) kalloc();
-    if (mem == 0)
-        return 0;
-    memset((void *) mem, 0, PGSIZE);
-    if (mappages(p->pagetable, va, PGSIZE, mem, PTE_W | PTE_U | PTE_R) != 0) {
-        kfree((void *) mem);
-        return 0;
-    }
-    return mem;
-}
-
-int
-ismapped(pagetable_t pagetable, uint64 va) {
-    pte_t *pte = walk(pagetable, va, 0);
-    if (pte == 0) {
-        return 0;
-    }
-    if (*pte & PTE_V) {
-        return 1;
-    }
-    return 0;
-}
-
-static struct mmap_area *
-find_mmap_area(struct proc *p, uint64 va) {
-    for (int i = 0; i < NMMAP; i++) {
-        struct mmap_area *m = &p->mmap_areas[i];
-        if (m->length == 0) continue;
-        if (va >= m->addr && va < m->addr + (uint64) m->length)
-            return m;
-    }
-    return 0;
-}
-
-static void
-freewalk_safe(pagetable_t pt, uint64 va) {
-    pte_t *l2e = &pt[PX(2, va)];
-    if ((*l2e & PTE_V) == 0) return;
-    pagetable_t l1pt = (pagetable_t) PTE2PA(*l2e);
-
-    pte_t *l1e = &l1pt[PX(1, va)];
-    if ((*l1e & PTE_V) == 0) return;
-    pagetable_t l0pt = (pagetable_t) PTE2PA(*l1e);
-
-    for (int i = 0; i < 512; i++)
-        if (l0pt[i] != 0) return;
-    kfree((void *) l0pt);
-    *l1e = 0;
-
-    for (int i = 0; i < 512; i++)
-        if (l1pt[i] != 0) return;
-    kfree((void *) l1pt);
-    *l2e = 0;
-}
-
-static void
-free_mmap_pages(pagetable_t pt, uint64 addr, int length) {
-    for (uint64 va = addr; va < addr + (uint64) length; va += PGSIZE) {
-        pte_t *pte = walk(pt, va, 0);
-        if (pte == 0) continue;
-        if ((*pte & PTE_V) == 0) continue;
-        kfree((void *) PTE2PA(*pte));
-        *pte = 0;
-    }
-    uint64 region = 1L << 21;
-    uint64 first = addr & ~(region - 1);
-    uint64 limit = (addr + (uint64) length + region - 1) & ~(region - 1);
-    for (uint64 va = first; va < limit; va += region)
-        freewalk_safe(pt, va);
-}
-
-int
-mmap_fault(struct proc *p, uint64 va, int write) {
-    struct mmap_area *m = find_mmap_area(p, va);
-    if (m == 0)
-        return -1;
-    if (write && !(m->prot & PROT_WRITE))
-        return -1;
-
-    va = PGROUNDDOWN(va);
-    if (ismapped(p->pagetable, va))
-        return -1;
-
-    char *mem = kalloc();
-    if (mem == 0)
-        return -1;
-    memset(mem, 0, PGSIZE);
-
-    if (!(m->flags & MAP_ANONYMOUS) && m->f != 0) {
-        uint file_off = (uint) m->offset + (uint) (va - m->addr);
-        ilock(m->f->ip);
-        readi(m->f->ip, 0, (uint64) mem, file_off, PGSIZE);
-        iunlock(m->f->ip);
-    }
-
-    int perm = PTE_U | PTE_R;
-    if (m->prot & PROT_WRITE) perm |= PTE_W;
-
-    if (mappages(p->pagetable, va, PGSIZE, (uint64) mem, perm) != 0) {
-        kfree(mem);
-        return -1;
-    }
-    return 1;
-}
-
-int
-kmunmap(struct proc *p, uint64 addr) {
-    if ((addr % PGSIZE) != 0)
-        return -1;
-    for (int i = 0; i < NMMAP; i++) {
-        struct mmap_area *m = &p->mmap_areas[i];
-        if (m->length == 0) continue;
-        if (m->addr != addr) continue;
-        free_mmap_pages(p->pagetable, m->addr, m->length);
-        if (m->f) fileclose(m->f);
-        memset(m, 0, sizeof(*m));
-        return 1;
-    }
-    return -1;
-}
-
-// unmap all of p mmap_areas.
-void
-exit_mmap(struct proc *p) {
-    for (int i = 0; i < NMMAP; i++) {
-        struct mmap_area *m = &p->mmap_areas[i];
-        if (m->length == 0) continue;
-        free_mmap_pages(p->pagetable, m->addr, m->length);
-        if (m->f) fileclose(m->f);
-        memset(m, 0, sizeof(*m));
-    }
-}
-
-int
-dup_mmap(struct proc *parent, struct proc *child) {
-    for (int i = 0; i < NMMAP; i++) {
-        struct mmap_area *pm = &parent->mmap_areas[i];
-        if (pm->length == 0) continue;
-
-        struct mmap_area *cm = &child->mmap_areas[i];
-        *cm = *pm;
-        cm->p = child;
-        if (pm->f) cm->f = filedup(pm->f);
-
-        for (uint64 va = pm->addr; va < pm->addr + (uint64) pm->length; va += PGSIZE) {
-            pte_t *src = walk(parent->pagetable, va, 0);
-            if (src == 0 || (*src & PTE_V) == 0) continue;
-            char *mem = kalloc();
-            if (mem == 0)
-                return -1;
-            memmove(mem, (void *) PTE2PA(*src), PGSIZE);
-            if (mappages(child->pagetable, va, PGSIZE, (uint64) mem, PTE_FLAGS(*src)) != 0) {
-                kfree(mem);
-                return -1;
-            }
-        }
-    }
-    return 0;
 }

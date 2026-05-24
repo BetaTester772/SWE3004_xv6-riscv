@@ -53,10 +53,11 @@ struct dinode {
 // Directory is a file containing a sequence of dirent structures.
 #define DIRSIZ 14
 
-// The name field may have DIRSIZ characters and not end in a NUL
-// character.
 struct dirent {
     ushort inum;
-    char name[DIRSIZ] __attribute__((nonstring)
-    );
+    char name[DIRSIZ];
 };
+
+
+extern int nr_sectors_read;
+extern int nr_sectors_write;

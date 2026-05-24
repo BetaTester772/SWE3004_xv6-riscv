@@ -16,13 +16,13 @@
 int
 do_rand(unsigned long *ctx) {
     /*
- * Compute x = (7^5 * x) mod (2^31 - 1)
- * without overflowing 31 bits:
- *      (2^31 - 1) = 127773 * (7^5) + 2836
- * From "Random number generators: good ones are hard to find",
- * Park and Miller, Communications of the ACM, vol. 31, no. 10,
- * October 1988, p. 1195.
- */
+     * Compute x = (7^5 * x) mod (2^31 - 1)
+     * without overflowing 31 bits:
+     *      (2^31 - 1) = 127773 * (7^5) + 2836
+     * From "Random number generators: good ones are hard to find",
+     * Park and Miller, Communications of the ACM, vol. 31, no. 10,
+     * October 1988, p. 1195.
+     */
     long hi, lo, x;
 
     /* Transform to [1, 0x7ffffffe] range. */
@@ -340,7 +340,7 @@ main() {
         if (pid > 0) {
             wait(0);
         }
-        pause(20);
+        sleep(20);
         rand_next += 1;
     }
 }

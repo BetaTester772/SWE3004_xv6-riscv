@@ -117,16 +117,6 @@ struct trapframe {
 
 enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
-struct mmap_area {
-    struct file *f;
-    uint64 addr;
-    int length;
-    int offset;
-    int prot;
-    int flags;
-    struct proc *p;
-};
-
 // Per-process state
 struct proc {
     struct spinlock lock;
@@ -150,11 +140,4 @@ struct proc {
     struct file *ofile[NOFILE]; // Open files
     struct inode *cwd; // Current directory
     char name[16]; // Process name (debugging)
-    int nice; // Nice value (0-39, default 20)
-    int weight;
-    uint64 runtime;
-    uint64 vruntime;
-    uint64 vdeadline;
-    int time_slice;
-    struct mmap_area mmap_areas[NMMAP];
 };

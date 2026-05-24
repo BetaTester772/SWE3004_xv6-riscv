@@ -19,17 +19,6 @@ extern void forkret(void);
 
 static void freeproc(struct proc *p);
 
-static const int nice_to_weight[40] = {
-    /* nice  0 */ 88761, 71755, 56483, 46273, 36291,
-    /* nice  5 */ 29154, 23254, 18705, 14949, 11916,
-    /* nice 10 */ 9548, 7620, 6100, 4904, 3906,
-    /* nice 15 */ 3121, 2501, 1991, 1586, 1277,
-    /* nice 20 */ 1024, 820, 655, 526, 423,
-    /* nice 25 */ 335, 272, 215, 172, 137,
-    /* nice 30 */ 110, 87, 70, 56, 45,
-    /* nice 35 */ 36, 29, 23, 18, 15,
-};
-
 extern char trampoline[]; // trampoline.S
 
 // helps ensure that wakeups of wait()ing
@@ -151,15 +140,6 @@ found:
     p->context.ra = (uint64) forkret;
     p->context.sp = p->kstack + PGSIZE;
 
-    p->nice = 20;
-    p->weight = nice_to_weight[20];
-    p->runtime = 0;
-    p->vruntime = 0;
-    p->vdeadline = p->vruntime + 5000 * 1024 / nice_to_weight[20];
-    p->time_slice = 5;
-
-    memset(p->mmap_areas, 0, sizeof(p->mmap_areas));
-
     return p;
 }
 
@@ -181,13 +161,6 @@ freeproc(struct proc *p) {
     p->chan = 0;
     p->killed = 0;
     p->xstate = 0;
-    p->nice = 0;
-    p->weight = 0;
-    p->runtime = 0;
-    p->vruntime = 0;
-    p->vdeadline = 0;
-    p->time_slice = 0;
-    memset(p->mmap_areas, 0, sizeof(p->mmap_areas));
     p->state = UNUSED;
 }
 
@@ -233,6 +206,19 @@ proc_freepagetable(pagetable_t pagetable, uint64 sz) {
     uvmfree(pagetable, sz);
 }
 
+// a user program that calls exec("/init")
+// assembled from ../user/initcode.S
+// od -t xC ../user/initcode
+uchar initcode[] = {
+    0x17, 0x05, 0x00, 0x00, 0x13, 0x05, 0x45, 0x02,
+    0x97, 0x05, 0x00, 0x00, 0x93, 0x85, 0x35, 0x02,
+    0x93, 0x08, 0x70, 0x00, 0x73, 0x00, 0x00, 0x00,
+    0x93, 0x08, 0x20, 0x00, 0x73, 0x00, 0x00, 0x00,
+    0xef, 0xf0, 0x9f, 0xff, 0x2f, 0x69, 0x6e, 0x69,
+    0x74, 0x00, 0x00, 0x24, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00
+};
+
 // Set up first user process.
 void
 userinit(void) {
@@ -241,6 +227,16 @@ userinit(void) {
     p = allocproc();
     initproc = p;
 
+    // allocate one user page and copy initcode's instructions
+    // and data into it.
+    uvmfirst(p->pagetable, initcode, sizeof(initcode));
+    p->sz = PGSIZE;
+
+    // prepare for the very first "return" from kernel to user.
+    p->trapframe->epc = 0; // user program counter
+    p->trapframe->sp = PGSIZE; // user stack pointer
+
+    safestrcpy(p->name, "initcode", sizeof(p->name));
     p->cwd = namei("/");
 
     p->state = RUNNABLE;
@@ -257,9 +253,6 @@ growproc(int n) {
 
     sz = p->sz;
     if (n > 0) {
-        if (sz + n > TRAPFRAME) {
-            return -1;
-        }
         if ((sz = uvmalloc(p->pagetable, sz, sz + n, PTE_W)) == 0) {
             return -1;
         }
@@ -273,7 +266,7 @@ growproc(int n) {
 // Create a new process, copying the parent.
 // Sets up child kernel stack to return as if from fork() system call.
 int
-kfork(void) {
+fork(void) {
     int i, pid;
     struct proc *np;
     struct proc *p = myproc();
@@ -282,9 +275,11 @@ kfork(void) {
     if ((np = allocproc()) == 0) {
         return -1;
     }
+    release(&np->lock);
 
     // Copy user memory from parent to child.
     if (uvmcopy(p->pagetable, np->pagetable, p->sz) < 0) {
+        acquire(&np->lock);
         freeproc(np);
         release(&np->lock);
         return -1;
@@ -305,23 +300,7 @@ kfork(void) {
 
     safestrcpy(np->name, p->name, sizeof(p->name));
 
-    np->nice = p->nice;
-    np->weight = nice_to_weight[p->nice];
-    np->vruntime = p->vruntime;
-    np->runtime = 0;
-    np->time_slice = 5;
-    np->vdeadline = np->vruntime + (uint64) 5000 * 1024 / np->weight;
-
-    if (dup_mmap(p, np) < 0) {
-        exit_mmap(np);
-        freeproc(np);
-        release(&np->lock);
-        return -1;
-    }
-
     pid = np->pid;
-
-    release(&np->lock);
 
     acquire(&wait_lock);
     np->parent = p;
@@ -352,13 +331,11 @@ reparent(struct proc *p) {
 // An exited process remains in the zombie state
 // until its parent calls wait().
 void
-kexit(int status) {
+exit(int status) {
     struct proc *p = myproc();
 
     if (p == initproc)
         panic("init exiting");
-
-    exit_mmap(p);
 
     // Close all open files.
     for (int fd = 0; fd < NOFILE; fd++) {
@@ -397,7 +374,7 @@ kexit(int status) {
 // Wait for a child process to exit and return its pid.
 // Return -1 if this process has no children.
 int
-kwait(uint64 addr) {
+wait(uint64 addr) {
     struct proc *pp;
     int havekids, pid;
     struct proc *p = myproc();
@@ -414,17 +391,20 @@ kwait(uint64 addr) {
 
                 havekids = 1;
                 if (pp->state == ZOMBIE) {
-                    // Found one.
                     pid = pp->pid;
-                    if (addr != 0 && copyout(p->pagetable, addr, (char *) &pp->xstate,
-                                             sizeof(pp->xstate)) < 0) {
-                        release(&pp->lock);
-                        release(&wait_lock);
-                        return -1;
-                    }
-                    freeproc(pp);
+                    int xstate = pp->xstate;
                     release(&pp->lock);
                     release(&wait_lock);
+                    if (addr != 0 && copyout(p->pagetable, addr, (char *) &xstate,
+                                             sizeof(xstate)) < 0) {
+                        acquire(&pp->lock);
+                        freeproc(pp);
+                        release(&pp->lock);
+                        return -1;
+                    }
+                    acquire(&pp->lock);
+                    freeproc(pp);
+                    release(&pp->lock);
                     return pid;
                 }
                 release(&pp->lock);
@@ -442,6 +422,13 @@ kwait(uint64 addr) {
     }
 }
 
+// Per-CPU process scheduler.
+// Each CPU calls scheduler() after setting itself up.
+// Scheduler never returns.  It loops, doing:
+//  - choose a process to run.
+//  - swtch to start running that process.
+//  - eventually that process transfers control
+//    via swtch back to the scheduler.
 void
 scheduler(void) {
     struct proc *p;
@@ -449,64 +436,33 @@ scheduler(void) {
 
     c->proc = 0;
     for (;;) {
+        // The most recent process to run may have had interrupts
+        // turned off; enable them to avoid a deadlock if all
+        // processes are waiting.
         intr_on();
-        intr_off();
 
-        uint64 min_vruntime = (uint64) -1;
-        int total_weight = 0;
-        int nrunnable = 0;
+        int found = 0;
         for (p = proc; p < &proc[NPROC]; p++) {
+            acquire(&p->lock);
             if (p->state == RUNNABLE) {
-                if (p->vruntime < min_vruntime)
-                    min_vruntime = p->vruntime;
-                total_weight += p->weight;
-                nrunnable++;
-            }
-        }
+                // Switch to chosen process.  It is the process's job
+                // to release its lock and then reacquire it
+                // before jumping back to us.
+                p->state = RUNNING;
+                c->proc = p;
+                swtch(&c->context, &p->context);
 
-        if (nrunnable == 0) {
-            asm volatile("wfi");
-            continue;
-        }
-
-        uint64 lag_sum = 0;
-        for (p = proc; p < &proc[NPROC]; p++) {
-            if (p->state == RUNNABLE) {
-                lag_sum += (p->vruntime - min_vruntime) * (uint64) p->weight;
-            }
-        }
-
-        struct proc *pick = 0;
-        uint64 pick_deadline = (uint64) -1;
-        struct proc *fallback = 0;
-        uint64 fallback_deadline = (uint64) -1;
-
-        for (p = proc; p < &proc[NPROC]; p++) {
-            if (p->state == RUNNABLE) {
-                uint64 threshold = (p->vruntime - min_vruntime) * (uint64) total_weight;
-                if (lag_sum >= threshold) {
-                    if (p->vdeadline < pick_deadline) {
-                        pick = p;
-                        pick_deadline = p->vdeadline;
-                    }
-                }
-                if (p->vdeadline < fallback_deadline) {
-                    fallback = p;
-                    fallback_deadline = p->vdeadline;
-                }
-            }
-        }
-
-        struct proc *chosen = pick ? pick : fallback;
-        if (chosen) {
-            acquire(&chosen->lock);
-            if (chosen->state == RUNNABLE) {
-                chosen->state = RUNNING;
-                c->proc = chosen;
-                swtch(&c->context, &chosen->context);
+                // Process is done running for now.
+                // It should have changed its p->state before coming back.
                 c->proc = 0;
+                found = 1;
             }
-            release(&chosen->lock);
+            release(&p->lock);
+        }
+        if (found == 0) {
+            // nothing to run; stop running on this core until an interrupt.
+            intr_on();
+            asm volatile("wfi");
         }
     }
 }
@@ -528,7 +484,7 @@ sched(void) {
     if (mycpu()->noff != 1)
         panic("sched locks");
     if (p->state == RUNNING)
-        panic("sched RUNNING");
+        panic("sched running");
     if (intr_get())
         panic("sched interruptible");
 
@@ -551,12 +507,10 @@ yield(void) {
 // will swtch to forkret.
 void
 forkret(void) {
-    extern char userret[];
     static int first = 1;
-    struct proc *p = myproc();
 
     // Still holding p->lock from scheduler.
-    release(&p->lock);
+    release(&myproc()->lock);
 
     if (first) {
         // File system initialization must be run in the context of a
@@ -567,24 +521,13 @@ forkret(void) {
         first = 0;
         // ensure other cores see first=0.
         __sync_synchronize();
-
-        // We can invoke kexec() now that file system is initialized.
-        // Put the return value (argc) of kexec into a0.
-        p->trapframe->a0 = kexec("/init", (char *[]){"/init", 0});
-        if (p->trapframe->a0 == -1) {
-            panic("exec");
-        }
     }
 
-    // return to user space, mimicing usertrap()'s return.
-    prepare_return();
-    uint64 satp = MAKE_SATP(p->pagetable);
-    uint64 trampoline_userret = TRAMPOLINE + (userret - trampoline);
-    ((void (*)(uint64)) trampoline_userret)(satp);
+    usertrapret();
 }
 
-// Sleep on channel chan, releasing condition lock lk.
-// Re-acquires lk when awakened.
+// Atomically release lock and sleep on chan.
+// Reacquires lock when awakened.
 void
 sleep(void *chan, struct spinlock *lk) {
     struct proc *p = myproc();
@@ -613,8 +556,8 @@ sleep(void *chan, struct spinlock *lk) {
     acquire(lk);
 }
 
-// Wake up all processes sleeping on channel chan.
-// Caller should hold the condition lock.
+// Wake up all processes sleeping on chan.
+// Must be called without any p->lock.
 void
 wakeup(void *chan) {
     struct proc *p;
@@ -624,8 +567,6 @@ wakeup(void *chan) {
             acquire(&p->lock);
             if (p->state == SLEEPING && p->chan == chan) {
                 p->state = RUNNABLE;
-                p->time_slice = 5;
-                p->vdeadline = p->vruntime + (uint64) 5000 * 1024 / p->weight;
             }
             release(&p->lock);
         }
@@ -636,7 +577,7 @@ wakeup(void *chan) {
 // The victim won't exit until it tries to return
 // to user space (see usertrap() in trap.c).
 int
-kkill(int pid) {
+kill(int pid) {
     struct proc *p;
 
     for (p = proc; p < &proc[NPROC]; p++) {
@@ -646,8 +587,6 @@ kkill(int pid) {
             if (p->state == SLEEPING) {
                 // Wake process from sleep().
                 p->state = RUNNABLE;
-                p->time_slice = 5;
-                p->vdeadline = p->vruntime + (uint64) 5000 * 1024 / p->weight;
             }
             release(&p->lock);
             return 0;
@@ -699,161 +638,6 @@ either_copyin(void *dst, int user_src, uint64 src, uint64 len) {
     } else {
         memmove(dst, (char *) src, len);
         return 0;
-    }
-}
-
-int
-getnice(int pid) {
-    struct proc *p;
-
-    for (p = proc; p < &proc[NPROC]; p++) {
-        acquire(&p->lock);
-        if (p->state != UNUSED && p->pid == pid) {
-            int nice = p->nice;
-            release(&p->lock);
-            return nice;
-        }
-        release(&p->lock);
-    }
-    return -1;
-}
-
-int
-setnice(int pid, int value) {
-    struct proc *p;
-
-    if (value < 0 || value > 39)
-        return -1;
-
-    for (p = proc; p < &proc[NPROC]; p++) {
-        acquire(&p->lock);
-        if (p->state != UNUSED && p->pid == pid) {
-            p->nice = value;
-            p->weight = nice_to_weight[value];
-            p->vdeadline = p->vruntime + (uint64) 5000 * 1024 / p->weight;
-            release(&p->lock);
-            return 0;
-        }
-        release(&p->lock);
-    }
-    return -1;
-}
-
-void
-ps_print(int pid) {
-    static char *states[] = {
-        [UNUSED]"UNUSED",
-        [USED]"USED",
-        [SLEEPING]"SLEEPING",
-        [RUNNABLE]"RUNNABLE",
-        [RUNNING]"RUNNING",
-        [ZOMBIE]"ZOMBIE"
-    };
-    struct proc *p;
-
-    uint64 min_vruntime = (uint64) -1;
-    int total_weight = 0;
-    for (p = proc; p < &proc[NPROC]; p++) {
-        acquire(&p->lock);
-        if (p->state == RUNNABLE || p->state == RUNNING) {
-            if (p->vruntime < min_vruntime)
-                min_vruntime = p->vruntime;
-            total_weight += p->weight;
-        }
-        release(&p->lock);
-    }
-
-    uint64 lag_sum = 0;
-    if (total_weight > 0) {
-        for (p = proc; p < &proc[NPROC]; p++) {
-            acquire(&p->lock);
-            if (p->state == RUNNABLE || p->state == RUNNING) {
-                lag_sum += (p->vruntime - min_vruntime) * (uint64) p->weight;
-            }
-            release(&p->lock);
-        }
-    }
-
-    acquire(&tickslock);
-    uint now = ticks;
-    release(&tickslock);
-
-    printf("name\tpid\tstate\tpriority\truntime/weight\truntime\tvruntime\tvdeadline\tis_eligible\ttick %ld\n",
-           (uint64) now * 1000);
-
-    for (p = proc; p < &proc[NPROC]; p++) {
-        acquire(&p->lock);
-        if (p->state == UNUSED) {
-            release(&p->lock);
-            continue;
-        }
-        if (pid != 0 && p->pid != pid) {
-            release(&p->lock);
-            continue;
-        }
-
-        int id = p->pid;
-        int nice = p->nice;
-        int weight = p->weight;
-        uint64 runtime = p->runtime;
-        uint64 vruntime = p->vruntime;
-        uint64 vdeadline = p->vdeadline;
-        enum procstate state = p->state;
-        char name[16];
-        safestrcpy(name, p->name, sizeof(p->name));
-        release(&p->lock);
-
-        uint64 runtime_per_weight = 0;
-        if (weight > 0)
-            runtime_per_weight = runtime / (uint64) weight;
-
-        int eligible = 0;
-        if (total_weight == 0) {
-            eligible = 1;
-        } else if (vruntime <= min_vruntime) {
-            eligible = 1;
-        } else {
-            uint64 threshold = (vruntime - min_vruntime) * (uint64) total_weight;
-            eligible = (lag_sum >= threshold) ? 1 : 0;
-        }
-
-        printf("%s\t%d\t%s\t%d\t\t%ld\t\t%ld\t\t%ld\t\t%ld\t\t%s\n",
-               name, id, states[state], nice,
-               runtime_per_weight, runtime, vruntime, vdeadline,
-               eligible ? "true" : "false");
-    }
-}
-
-int
-kwaitpid(int pid) {
-    struct proc *pp;
-    struct proc *p = myproc();
-
-    acquire(&wait_lock);
-
-    for (;;) {
-        int found = 0;
-        for (pp = proc; pp < &proc[NPROC]; pp++) {
-            if (pp->parent == p && pp->pid == pid) {
-                acquire(&pp->lock);
-                found = 1;
-                if (pp->state == ZOMBIE) {
-                    freeproc(pp);
-                    release(&pp->lock);
-                    release(&wait_lock);
-                    return 0;
-                }
-                release(&pp->lock);
-                break;
-            }
-        }
-
-        if (!found || killed(p)) {
-            release(&wait_lock);
-            return -1;
-        }
-
-        sleep(p, &wait_lock);
     }
 }
 

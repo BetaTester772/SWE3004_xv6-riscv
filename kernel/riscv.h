@@ -14,6 +14,7 @@ r_mhartid() {
 #define MSTATUS_MPP_M (3L << 11)
 #define MSTATUS_MPP_S (1L << 11)
 #define MSTATUS_MPP_U (0L << 11)
+#define MSTATUS_MIE (1L << 3)    // machine-mode interrupt enable.
 
 static inline uint64
 r_mstatus() {
@@ -71,6 +72,7 @@ w_sip(uint64 x) {
 // Supervisor Interrupt Enable
 #define SIE_SEIE (1L << 9) // external
 #define SIE_STIE (1L << 5) // timer
+#define SIE_SSIE (1L << 1) // software
 
 static inline uint64
 r_sie() {
@@ -308,6 +310,15 @@ sfence_vma() {
 typedef uint64 pte_t;
 typedef uint64 *pagetable_t; // 512 PTEs
 
+// pa4: page struct
+struct page {
+    struct page *next;
+    struct page *prev;
+    pagetable_t pagetable;
+    char *vaddr;
+};
+
+
 #endif // __ASSEMBLER__
 
 #define PGSIZE 4096 // bytes per page
@@ -321,6 +332,7 @@ typedef uint64 *pagetable_t; // 512 PTEs
 #define PTE_W (1L << 2)
 #define PTE_X (1L << 3)
 #define PTE_U (1L << 4) // user can access
+#define PTE_A (1L << 6)
 
 // shift a physical address to the right place for a PTE.
 #define PA2PTE(pa) ((((uint64)pa) >> 12) << 10)

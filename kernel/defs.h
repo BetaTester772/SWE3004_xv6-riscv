@@ -30,7 +30,7 @@ void consoleintr(int);
 void consputc(int);
 
 // exec.c
-int kexec(char *, char **);
+int exec(char *, char **);
 
 // file.c
 struct file *filealloc(void);
@@ -84,7 +84,17 @@ int writei(struct inode *, int, uint64, uint, uint);
 
 void itrunc(struct inode *);
 
-void ireclaim(int);
+// pa5: function defs
+void swapread(uint64 ptr, int blkno);
+
+void swapwrite(uint64 ptr, int blkno);
+
+// ramdisk.c
+void ramdiskinit(void);
+
+void ramdiskintr(void);
+
+void ramdiskrw(struct buf *);
 
 // kalloc.c
 void *kalloc(void);
@@ -92,8 +102,6 @@ void *kalloc(void);
 void kfree(void *);
 
 void kinit(void);
-
-uint64 freemem(void);
 
 // log.c
 void initlog(int, struct superblock *);
@@ -114,30 +122,18 @@ int piperead(struct pipe *, uint64, int);
 int pipewrite(struct pipe *, uint64, int);
 
 // printf.c
-int printf(char *, ...) __attribute__
+int printf(char *, ...) __attribute__ ((format (printf, 1, 2)));
 
-((format
-        (printf
-            ,
-            1
-            ,
-            2
-        )
-    )
-);
-
-void panic(char *) __attribute__
-
-((noreturn));
+void panic(char *) __attribute__((noreturn));
 
 void printfinit(void);
 
 // proc.c
 int cpuid(void);
 
-void kexit(int);
+void exit(int);
 
-int kfork(void);
+int fork(void);
 
 int growproc(int);
 
@@ -147,7 +143,7 @@ pagetable_t proc_pagetable(struct proc *);
 
 void proc_freepagetable(pagetable_t, uint64);
 
-int kkill(int);
+int kill(int);
 
 int killed(struct proc *);
 
@@ -155,13 +151,13 @@ void setkilled(struct proc *);
 
 struct cpu *mycpu(void);
 
+struct cpu *getmycpu(void);
+
 struct proc *myproc();
 
 void procinit(void);
 
-void scheduler(void) __attribute__
-
-((noreturn));
+void scheduler(void) __attribute__((noreturn));
 
 void sched(void);
 
@@ -169,7 +165,7 @@ void sleep(void *, struct spinlock *);
 
 void userinit(void);
 
-int kwait(uint64);
+int wait(uint64);
 
 void wakeup(void *);
 
@@ -180,14 +176,6 @@ int either_copyout(int user_dst, uint64 dst, void *src, uint64 len);
 int either_copyin(void *dst, int user_src, uint64 src, uint64 len);
 
 void procdump(void);
-
-int getnice(int);
-
-int setnice(int, int);
-
-void ps_print(int);
-
-int kwaitpid(int);
 
 // swtch.S
 void swtch(struct context *, struct context *);
@@ -251,14 +239,14 @@ void trapinithart(void);
 
 extern struct spinlock tickslock;
 
-void prepare_return(void);
+void usertrapret(void);
 
 // uart.c
 void uartinit(void);
 
 void uartintr(void);
 
-void uartwrite(char [], int);
+void uartputc(int);
 
 void uartputc_sync(int);
 
@@ -274,6 +262,8 @@ void kvmmap(pagetable_t, uint64, uint64, uint64, int);
 int mappages(pagetable_t, uint64, uint64, uint64, int);
 
 pagetable_t uvmcreate(void);
+
+void uvmfirst(pagetable_t, uchar *, uint);
 
 uint64 uvmalloc(pagetable_t, uint64, uint64, int);
 
@@ -297,17 +287,18 @@ int copyin(pagetable_t, char *, uint64, uint64);
 
 int copyinstr(pagetable_t, char *, uint64, uint64);
 
-int ismapped(pagetable_t, uint64);
+// swap.c
+void swap_init(void);
 
-uint64 vmfault(pagetable_t, uint64, int);
+void lru_add(uint64 pa, pagetable_t pt, uint64 va);
 
-int mmap_fault(struct proc *, uint64, int);
+void lru_remove(uint64 pa);
 
-int kmunmap(struct proc *, uint64);
+void swap_free(int slot);
 
-void exit_mmap(struct proc *);
+int swap_out(void);
 
-int dup_mmap(struct proc *, struct proc *);
+int swap_in(pagetable_t pt, uint64 va);
 
 // plic.c
 void plicinit(void);

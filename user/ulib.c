@@ -1,19 +1,16 @@
 #include "kernel/types.h"
 #include "kernel/stat.h"
 #include "kernel/fcntl.h"
-#include "kernel/riscv.h"
-#include "kernel/vm.h"
 #include "user/user.h"
 
 //
 // wrapper so that it's OK if main() does not call exit().
 //
 void
-start(int argc, char **argv) {
-    int r;
-    extern int main(int argc, char **argv);
-    r = main(argc, argv);
-    exit(r);
+start() {
+    extern int main();
+    main();
+    exit(0);
 }
 
 char *
@@ -133,14 +130,4 @@ memcmp(const void *s1, const void *s2, uint n) {
 void *
 memcpy(void *dst, const void *src, uint n) {
     return memmove(dst, src, n);
-}
-
-char *
-sbrk(int n) {
-    return sys_sbrk(n, SBRK_EAGER);
-}
-
-char *
-sbrklazy(int n) {
-    return sys_sbrk(n, SBRK_LAZY);
 }

@@ -11,7 +11,7 @@
 #define SYS_dup    10
 #define SYS_getpid 11
 #define SYS_sbrk   12
-#define SYS_pause  13
+#define SYS_sleep  13
 #define SYS_uptime 14
 #define SYS_open   15
 #define SYS_write  16
@@ -20,11 +20,6 @@
 #define SYS_link   19
 #define SYS_mkdir  20
 #define SYS_close  21
-#define SYS_getnice 22
-#define SYS_setnice 23
-#define SYS_ps      24
-#define SYS_meminfo 25
-#define SYS_waitpid 26
-#define SYS_mmap    27
-#define SYS_munmap  28
-#define SYS_freemem 29
+#define SYS_swapread	22
+#define SYS_swapwrite	23
+#define SYS_swapstat	24

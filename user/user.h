@@ -1,13 +1,9 @@
-#define SBRK_ERROR ((char *)-1)
-
 struct stat;
 
 // system calls
 int fork(void);
 
-int exit(int) __attribute__
-
-((noreturn));
+int exit(int) __attribute__((noreturn));
 
 int wait(int *);
 
@@ -41,27 +37,19 @@ int dup(int);
 
 int getpid(void);
 
-char *sys_sbrk(int, int);
+char *sbrk(int);
 
-int pause(int);
+int sleep(int);
 
 int uptime(void);
 
-int getnice(int);
+// pa4: swap functions
+void swapread(const char *, int);
 
-int setnice(int, int);
+void swapwrite(const char *, int);
 
-void ps(int);
+void swapstat(int *, int *);
 
-uint64 meminfo(void);
-
-int waitpid(int);
-
-uint64 mmap(uint64 addr, int length, int prot, int flags, int fd, int offset);
-
-int munmap(uint64 addr);
-
-int freemem(void);
 
 // ulib.c
 int stat(const char *, struct stat *);
@@ -74,6 +62,10 @@ char *strchr(const char *, char c);
 
 int strcmp(const char *, const char *);
 
+void fprintf(int, const char *, ...) __attribute__ ((format (printf, 2, 3)));
+
+void printf(const char *, ...) __attribute__ ((format (printf, 1, 2)));
+
 char *gets(char *, int max);
 
 uint strlen(const char *);
@@ -85,35 +77,6 @@ int atoi(const char *);
 int memcmp(const void *, const void *, uint);
 
 void *memcpy(void *, const void *, uint);
-
-char *sbrk(int);
-
-char *sbrklazy(int);
-
-// printf.c
-void fprintf(int, const char *, ...) __attribute__
-
-((format
-        (printf
-            ,
-            2
-            ,
-            3
-        )
-    )
-);
-
-void printf(const char *, ...) __attribute__
-
-((format
-        (printf
-            ,
-            1
-            ,
-            2
-        )
-    )
-);
 
 // umalloc.c
 void *malloc(uint);

@@ -24,6 +24,8 @@
 #define min(a, b) ((a) < (b) ? (a) : (b))
 // there should be one superblock per disk device, but we run with
 // only one device
+int nr_sectors_read;
+int nr_sectors_write;
 struct superblock sb;
 
 // Read the super block.
@@ -43,7 +45,6 @@ fsinit(int dev) {
     if (sb.magic != FSMAGIC)
         panic("invalid file system");
     initlog(dev, &sb);
-    ireclaim(dev);
 }
 
 // Zero a block.
@@ -67,9 +68,9 @@ balloc(uint dev) {
     struct buf *bp;
 
     bp = 0;
-    for (b = 0; b < sb.size; b += BPB) {
+    for (b = 0; b < sb.size && b < SWAPBASE; b += BPB) {
         bp = bread(dev, BBLOCK(b, sb));
-        for (bi = 0; bi < BPB && b + bi < sb.size; bi++) {
+        for (bi = 0; bi < BPB && b + bi < sb.size && b + bi < SWAPBASE; bi++) {
             m = 1 << (bi % 8);
             if ((bp->data[bi / 8] & m) == 0) {
                 // Is block free?
@@ -357,28 +358,6 @@ void
 iunlockput(struct inode *ip) {
     iunlock(ip);
     iput(ip);
-}
-
-void
-ireclaim(int dev) {
-    for (int inum = 1; inum < sb.ninodes; inum++) {
-        struct inode *ip = 0;
-        struct buf *bp = bread(dev, IBLOCK(inum, sb));
-        struct dinode *dip = (struct dinode *) bp->data + inum % IPB;
-        if (dip->type != 0 && dip->nlink == 0) {
-            // is an orphaned inode
-            printf("ireclaim: orphaned inode %d\n", inum);
-            ip = iget(dev, inum);
-        }
-        brelse(bp);
-        if (ip) {
-            begin_op();
-            ilock(ip);
-            iunlock(ip);
-            iput(ip);
-            end_op();
-        }
-    }
 }
 
 // Inode content
@@ -694,4 +673,43 @@ namei(char *path) {
 struct inode *
 nameiparent(char *path, char *name) {
     return namex(path, 1, name);
+}
+
+// pa4: swapread
+void
+swapread(uint64 ptr, int blkno) {
+    struct buf *bp;
+    int i;
+    const int BLKS_PER_PG = PGSIZE / BSIZE;
+
+    if (blkno < 0 || blkno >= SWAPMAX / BLKS_PER_PG)
+        panic("swapread: blkno exceeded range");
+
+    for (i = 0; i < BLKS_PER_PG; i++) {
+        nr_sectors_read++;
+        bp = bread(0, SWAPBASE + BLKS_PER_PG * blkno + i);
+        if (either_copyout(0, ptr + i * BSIZE, bp->data, BSIZE) == -1)
+            panic("swapread: either_copyout failed");
+        brelse(bp);
+    }
+}
+
+// pa4: swapwrite
+void
+swapwrite(uint64 ptr, int blkno) {
+    struct buf *bp;
+    int i;
+    const int BLKS_PER_PG = PGSIZE / BSIZE;
+
+    if (blkno < 0 || blkno >= SWAPMAX / BLKS_PER_PG)
+        panic("swapwrite: blkno exceeded range");
+
+    for (i = 0; i < BLKS_PER_PG; i++) {
+        nr_sectors_write++;
+        bp = bread(0, SWAPBASE + BLKS_PER_PG * blkno + i);
+        if (either_copyin(bp->data, 0, ptr + i * BSIZE, BSIZE) == -1)
+            panic("swapwrite: either_copyin failed");
+        bwrite(bp);
+        brelse(bp);
+    }
 }

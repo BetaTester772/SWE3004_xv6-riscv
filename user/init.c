@@ -23,7 +23,7 @@ main(void) {
     dup(0); // stderr
 
     for (;;) {
-        printf("init: starting sh\nStudent ID: 2025312588\nName: Hoseong Ahn\n======Your Message======\n");
+        printf("init: starting sh\n");
         pid = fork();
         if (pid < 0) {
             printf("init: fork failed\n");
